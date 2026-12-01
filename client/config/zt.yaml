@@ -1,0 +1,28 @@
+# ZeroTier 配置（新网络 743993800f86e471）
+# 车端 10.239.243.8   本机 10.239.243.250
+# 用法：preflight_zt.bat → start_zt.bat
+#
+# 注意：ZeroTier 需要本机能访问 ZeroTier 根节点（UDP 9993）。实验室网络出口被封时
+# 会停在 REQUESTING_CONFIGURATION；热点可用但可能走中继（RTT 450ms+），不适合驾驶。
+
+vehicle:
+  host: 10.239.243.8
+  control_port: 7000
+  telemetry_port: 7001
+  video_url: ws://10.239.243.8:8443
+  session_id: 1
+  session_key: CHANGE_ME
+
+input:
+  gamepad:
+    enabled: true
+    calibration_file: config/g29.json
+
+ui:
+  bind: 127.0.0.1
+  port: 7100
+  open_browser: true
+
+logging:
+  level: INFO
+  flight_recorder: true

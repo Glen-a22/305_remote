@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>远程驾驶 · 视频调试页</title>
+<style>
+  body { margin: 0; background: #111; color: #ddd; font-family: Consolas, monospace; }
+  #bar { padding: 8px 12px; background: #1b1b1b; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  #wrap { position: relative; }
+  canvas { display: block; width: 100%; height: auto; background: #000; }
+  #hud { position: absolute; left: 10px; top: 10px; font-size: 14px; text-shadow: 0 0 4px #000; }
+  #err { color: #ff6b6b; white-space: pre-wrap; padding: 8px 12px; }
+  button, input { background: #2a2a2a; color: #eee; border: 1px solid #444; padding: 4px 8px; border-radius: 4px; }
+  .ok { color: #6bd66b; } .warn { color: #f0c040; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <label>地址 <input id="url" size="34" value="" /></label>
+  <button id="connect">连接</button>
+  <button id="idr">请求关键帧</button>
+  <span id="stat">未连接</span>
+</div>
+<div id="wrap"><canvas id="cv" width="1920" height="1080"></canvas>
+  <div id="hud"></div>
+</div>
+<div id="err"></div>
+
+<script>
+// 视频帧头（与车端 video_node.py 一致）：16B 小端
+// magic('V') ver flags rsvd seq(u32) pts_ns(u64)
+const HDR = 16;
+const FLAG_KEY = 0x01;
+
+let decoder = null, ws = null;
+let lastSeq = -1, lost = 0, frames = 0, t0 = 0, fps = 0, lastPts = 0;
+let started = false;
+let cfg = null;
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const statEl = document.getElementById('stat');
+const hudEl = document.getElementById('hud');
+const errEl = document.getElementById('err');
+
+const h = (location.hostname || '127.0.0.1');
+const hh = h.includes(':') ? `[${h}]` : h;
+document.getElementById('url').value = `ws://${hh}:8443`;
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function draw(frame) {
+  if (cv.width !== frame.displayWidth || cv.height !== frame.displayHeight) {
+    cv.width = frame.displayWidth; cv.height = frame.displayHeight;
+  }
+  ctx.drawImage(frame, 0, 0);
+  frame.close();
+  frames++;
+  const now = performance.now();
+  if (!t0) t0 = now;
+  if (now - t0 > 1000) { fps = frames * 1000 / (now - t0); frames = 0; t0 = now; }
+}
+
+function initDecoder() {
+  if (decoder) { try { decoder.close(); } catch (e) {} }
+  started = false;
+  if (!('VideoDecoder' in window)) {
+    errEl.textContent = '本浏览器不支持 WebCodecs，请用 Chrome/Edge 94+';
+    return false;
+  }
+  decoder = new VideoDecoder({
+    output: draw,
+    error: (e) => { errEl.textContent = '解码错误: ' + e.message; }
+  });
+  const conf = { codec: cfg.codec, codedWidth: cfg.width, codedHeight: cfg.height, optimizeForLatency: true };
+  if (cfg.avcc) conf.description = b64ToBytes(cfg.avcc);
+  decoder.configure(conf);
+  errEl.textContent = '';
+  return true;
+}
+
+function onBinary(buf) {
+  const dv = new DataView(buf);
+  if (buf.byteLength < HDR) return;
+  if (dv.getUint8(0) !== 0x56 /* 'V' */) return;
+  const flags = dv.getUint8(2);
+  const seq = dv.getUint32(4, true);
+  const pts = Number(dv.getBigUint64(8, true));
+  if (lastSeq >= 0 && seq > lastSeq + 1) lost += seq - lastSeq - 1;
+  lastSeq = seq;
+
+  // 未收到首个关键帧前不要喂 delta 帧，否则解码器直接报错
+  const isKey = !!(flags & FLAG_KEY);
+  if (!started && !isKey) return;
+  if (isKey) started = true;
+  const payload = new Uint8Array(buf, HDR);
+  // AVCC -> 每个 chunk 内是 [4B 长度][NAL]
+  try {
+    decoder.decode(new EncodedVideoChunk({
+      type: (flags & FLAG_KEY) ? 'key' : 'delta',
+      timestamp: pts,
+      data: payload
+    }));
+  } catch (e) {
+    errEl.textContent = 'decode 抛错: ' + e.message;
+  }
+  lastPts = pts;
+}
+
+document.getElementById('connect').onclick = () => {
+  if (ws) { ws.close(); ws = null; }
+  const url = document.getElementById('url').value;
+  ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+  statEl.textContent = '连接中…';
+  ws.onopen = () => { statEl.textContent = '已连接，等待 hello'; };
+  ws.onclose = () => { statEl.textContent = '已断开'; };
+  ws.onerror = () => { errEl.textContent = '连接失败：确认车端 rd_video 已启动、8443 放通'; };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === 'string') {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'hello') {
+        cfg = msg;
+        statEl.textContent = `${msg.width}x${msg.height}@${msg.fps} ${msg.codec}`;
+        initDecoder();
+      }
+      return;
+    }
+    if (!decoder || decoder.state !== 'configured') return;
+    onBinary(ev.data);
+  };
+};
+
+document.getElementById('idr').onclick = () => {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'idr' }));
+};
+
+setInterval(() => {
+  if (!cfg) return;
+  hudEl.innerHTML = `<span class="ok">${fps.toFixed(1)} fps</span> &nbsp; seq=${lastSeq} &nbsp; lost=${lost}`;
+}, 500);
+</script>
+</body>
+</html>

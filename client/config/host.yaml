@@ -1,0 +1,63 @@
+# 远程驾驶 · 操作端配置（唯一入口）
+# 命令行参数可覆盖本文件的对应项（--host/--port/--video/--key/--session）。
+
+vehicle:
+  # 车端（Jetson）地址：ZeroTier 实测 172.22.90.99；车内网/本机假车端见 config/mock.yaml
+  host: 172.22.90.99
+  control_port: 7000        # C→V 控制+探针
+  telemetry_port: 7001      # V→C 遥测（本机必须能绑定该端口）
+  video_url: ws://172.22.90.99:8443
+  session_id: 1
+  # 上线前必须与车端同时更换。64 位十六进制串会被 hex 解码，否则按 UTF-8 取字节。
+  session_key: CHANGE_ME
+
+control:
+  rate_hz: 50.0             # 行驶中恒定 50Hz，不能降
+  idle_rate_hz: 20.0        # 未接管时 10–20Hz 心跳
+  probe_hz: 10.0
+  max_speed_mps: 1.0        # 首次上路建议 0.5
+  max_reverse_mps: 0.4      # 车端倒车限速
+  max_steer_deg: 30.0       # 前轮最大转角
+  wheel_range_deg: 450.0    # 900° 方向盘对应 ±450°
+  steer_deadzone: 0.02
+  throttle_deadzone: 0.03
+  brake_threshold: 0.06
+  arm_hold_ms: 700          # 本端保持 ARM_REQ 的时长（车端需 500ms）
+  arm_timeout_ms: 2000      # 超时未 REMOTE 则放弃并提示原因
+  disarm_hold_ms: 1000      # DISARM_REQ 连发时长
+  estop_burst_ms: 500       # ESTOP_REQ 连发时长，抗丢包
+  telemetry_timeout_ms: 1000
+  video_timeout_ms: 400
+  # 外场必须 true（与车端 require_video 一致）：视频中断即禁止接管
+  require_video_for_arm: false
+  deadman_required: true
+  max_tx_pps: 150           # 车端限流上限，本端只发 60pps
+
+input:
+  source: auto              # auto | gamepad | keyboard
+  keyboard:
+    steer_rate: 2.0         # 每秒转满的比例（按住 A/D）
+    throttle_rate: 1.2
+    brake_rate: 2.0
+  gamepad:
+    enabled: true
+    poll_hz: 100
+    calibration_file: config/g29.json   # 由 UI 的标定向导生成
+
+ui:
+  bind: 127.0.0.1           # 只监听回环，密钥不出本机
+  port: 7100
+  status_hz: 20.0
+  open_browser: false
+  title: 远程驾驶 · 操作端
+
+video:
+  enabled: true
+  reconnect_min_ms: 500
+  reconnect_max_ms: 5000
+
+logging:
+  level: INFO
+  dir: logs
+  file: rd_host.log
+  flight_recorder: true     # logs/flight-*.jsonl，10Hz 记录指令/状态，便于复盘

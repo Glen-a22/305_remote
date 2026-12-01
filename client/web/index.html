@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>远程驾驶 · 操作端</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">RD</span>
+      <div class="brand-text">
+        <h1>远程驾驶 · 操作端</h1>
+        <p id="targetLine">目标 --</p>
+      </div>
+    </div>
+    <div class="badges">
+      <span class="badge" id="badgeTel"><i class="dot"></i>遥测 <b>--</b></span>
+      <span class="badge" id="badgeRtt">RTT <b>--</b></span>
+      <span class="badge" id="badgeLoss">上行丢包 <b>--</b></span>
+      <span class="badge" id="badgeVideo">视频 <b>--</b></span>
+      <span class="badge" id="badgeCan">底盘 <b>--</b></span>
+    </div>
+    <div class="topright">
+      <span id="clock" class="clock">--:--:--</span>
+      <button class="icon-btn" id="btnHelp" title="快捷键与说明 (F1)">?</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="video-wrap" id="videoWrap">
+      <canvas id="videoCanvas" width="1920" height="1080"></canvas>
+
+      <div class="hud hud-topleft">
+        <div class="state-pill" id="statePill">无遥测</div>
+        <div class="chips">
+          <span class="chip" id="phaseChip">MONITOR</span>
+          <span class="chip" id="gearChip">挡位 空挡</span>
+          <span class="chip" id="sourceChip">输入 --</span>
+        </div>
+      </div>
+
+      <div class="hud hud-topright">
+        <div class="mini"><span>指令</span><b id="cmdSpeed">0.00</b><span>m/s</span></div>
+        <div class="mini"><span>转角</span><b id="cmdSteer">0.0</b><span>°</span></div>
+        <div class="mini"><span>FLAGS</span><b id="cmdFlags">0x0000</b></div>
+      </div>
+
+      <div class="alerts" id="alerts"></div>
+
+      <div class="hud hud-bottomleft">
+        <div class="speed-block">
+          <div class="speed-main"><span id="speedValue">0.00</span><em>m/s</em></div>
+          <div class="speed-sub">实际 <span id="speedKmh">0.0</span> km/h · 指令 <span id="speedCmd">0.00</span> m/s</div>
+        </div>
+      </div>
+
+      <div class="hud hud-bottomright">
+        <div class="steer-block">
+          <div class="steer-label"><span>左 +<span id="steerDeg">0.0</span>°</span><span>右 −</span></div>
+          <div class="steer-bar">
+            <div class="steer-center"></div>
+            <div class="steer-fill" id="steerFill"></div>
+            <div class="steer-knob" id="steerKnob"></div>
+          </div>
+          <div class="steer-label"><span>油门 <b id="thrVal">0%</b></span><span>刹车 <b id="brkVal">0%</b></span></div>
+        </div>
+      </div>
+
+      <div class="hud hud-log" id="hudLog"></div>
+
+      <div class="video-overlay" id="videoOverlay">
+        <div class="overlay-title" id="overlayTitle">等待视频</div>
+        <div class="overlay-sub" id="overlaySub">ws://--</div>
+      </div>
+
+      <div class="estop-wrap">
+        <button id="btnEstop" class="estop" title="软急停 (E)">急停</button>
+      </div>
+    </section>
+
+    <aside class="side">
+      <div class="card">
+        <div class="card-title">链路</div>
+        <div class="kv"><span>车端</span><b id="kTarget">--</b></div>
+        <div class="kv"><span>RTT</span><b id="kRtt">--</b></div>
+        <div class="kv"><span>遥测</span><b id="kTelAge">--</b></div>
+        <div class="kv"><span>发送</span><b id="kTx">--</b></div>
+        <div class="kv"><span>发送间隔 p99</span><b id="kJitter">--</b></div>
+        <div class="kv"><span>探针丢包</span><b id="kProbeLoss">--</b></div>
+        <div class="kv"><span>鉴权失败</span><b id="kAuth">0</b></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">车辆</div>
+        <div class="kv"><span>状态</span><b id="kState">--</b></div>
+        <div class="kv"><span>电量</span><b id="kBattery">--</b></div>
+        <div class="bar-line"><div class="bar" id="batteryBar"><i></i></div></div>
+        <div class="kv"><span>底盘回读</span><b id="kCanAge">--</b></div>
+        <div class="kv"><span>车端 CPU</span><b id="kCpu">--</b></div>
+        <div class="kv"><span>车端编码</span><b id="kRemoteFps">--</b></div>
+        <div class="kv"><span>故障</span><b id="kFaults">无</b></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">输入
+          <span class="src-switch" id="srcSwitch">
+            <button data-src="auto">自动</button>
+            <button data-src="gamepad">G29</button>
+            <button data-src="keyboard">键盘</button>
+          </span>
+        </div>
+        <div class="kv"><span>输入源</span><b id="kSource">--</b></div>
+        <div class="kv"><span>挡位</span><b id="kGear">空挡</b></div>
+        <div class="input-row"><span>方向</span><div class="bar"><i id="barSteer"></i></div><b id="vSteer">0%</b></div>
+        <div class="input-row"><span>油门</span><div class="bar"><i id="barThr"></i></div><b id="vThr">0%</b></div>
+        <div class="input-row"><span>刹车</span><div class="bar"><i id="barBrk"></i></div><b id="vBrk">0%</b></div>
+        <div class="pad-axes" id="padAxes"></div>
+        <div class="pad-status" id="padStatus">G29：--</div>
+        <button class="btn wide" id="btnCalib" style="display:none">G29 标定向导</button>
+        <button class="btn wide" id="btnShifter">排挡杆学习</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">会话</div>
+        <div class="kv"><span>会话号</span><b id="kSession">--</b></div>
+        <div class="kv"><span>视频</span><b id="kVideo">--</b></div>
+        <div class="kv"><span>操作端</span><b id="kVersion">--</b></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="controls">
+    <div class="ctrl-left">
+      <div class="gear-switch" id="gearSwitch" title="挡位：空挡不给油；前进/后退才使能动力">
+        <button class="gear-btn on" data-gear="neutral">空挡</button>
+        <button class="gear-btn" data-gear="forward">前进</button>
+        <button class="gear-btn" data-gear="reverse">后退</button>
+      </div>
+      <button class="btn primary" id="btnArm">接管</button>
+      <button class="btn" id="btnDisarm">退出接管</button>
+      <button class="btn" id="btnClearEstop">解除锁存</button>
+      <button class="btn" id="btnIdr">请求关键帧</button>
+    </div>
+    <div class="ctrl-right">
+      <span class="hint" id="armHint">按住死守键（空格 / G29 按键）后才能接管</span>
+      <button class="btn" id="btnFullscreen" title="全屏 F11">全屏</button>
+    </div>
+  </footer>
+</div>
+
+<div class="modal hidden" id="calibModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>G29 标定向导</h2>
+      <button class="icon-btn" id="calibClose" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="calib-progress"><div id="calibProgress"></div></div>
+      <div class="calib-step" id="calibStep">第 1 / 10 步</div>
+      <h3 id="calibTitle">方向盘向左打满</h3>
+      <p id="calibHint">打满并保持约 1 秒，再点“下一步”</p>
+      <div class="calib-live">
+        <div class="calib-axes" id="calibAxes"></div>
+        <div class="calib-buttons" id="calibButtons"></div>
+      </div>
+      <div class="calib-msg" id="calibMsg"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="calibCancel">取消</button>
+      <button class="btn" id="calibSkip">跳过此步</button>
+      <button class="btn primary" id="calibNext">下一步</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="helpModal">
+  <div class="modal-card narrow">
+    <div class="modal-head">
+      <h2>快捷键与操作</h2>
+      <button class="icon-btn" id="helpClose" title="关闭">×</button>
+    </div>
+    <div class="modal-body help">
+      <table>
+        <tr><td>1 / 2 / 3</td><td>空挡 / 前进 / 后退（空挡踩油门无效）</td></tr>
+        <tr><td>W / S</td><td>油门 / 刹车（键盘回退）</td></tr>
+        <tr><td>A / D</td><td>左 / 右转（键盘回退）</td></tr>
+        <tr><td>E</td><td>软急停（锁存）</td></tr>
+        <tr><td>I</td><td>请求关键帧</td></tr>
+        <tr><td>F11</td><td>全屏 / 退出全屏</td></tr>
+        <tr><td>F1</td><td>本帮助</td></tr>
+      </table>
+      <p class="muted">接管流程：挂「前进」或「后退」→ 点“接管” → 车端 ARMED → REMOTE。
+      接管后回「空挡」只零速、<b>不会自动退出</b>；点「退出接管」才停车结束。
+      状态一律以车端遥测为准。</p>
+      <p class="muted">安全：页面失焦 2 秒会自动松开键盘量；急停按钮固定右下角，全屏也不遮挡。</p>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="shifterModal">
+  <div class="modal-card narrow">
+    <div class="modal-head">
+      <h2>排挡杆学习</h2>
+      <button class="icon-btn" id="shifterClose" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="calib-progress"><div id="shifterProgress"></div></div>
+      <div class="calib-step" id="shifterStep">第 1 / 7 步</div>
+      <h3 id="shifterTitle">1挡</h3>
+      <p>把排挡杆挂到该挡位并保持住，然后点“下一步”。依次完成 <b>前进 → 倒挡 → 空挡</b>；空挡一步确认没有按键按下即可。</p>
+      <div class="calib-live">
+        <div id="shifterPressed" style="font-family:Consolas,monospace;font-size:12px;color:var(--muted)">当前按键：无</div>
+      </div>
+      <div class="calib-msg" id="shifterMsg"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="shifterCancel">取消</button>
+      <button class="btn primary" id="shifterNext">下一步</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+<script src="/app.js"></script>
+</body>
+</html>

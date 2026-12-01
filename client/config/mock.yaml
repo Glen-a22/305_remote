@@ -1,0 +1,24 @@
+# 本机台架配置：假车端在 127.0.0.1，用于没有真车时全链路联调。
+# 用法：python -m rdhost --config config/mock.yaml
+# 先启动假车端：python tools/mock_vehicle.py --video
+
+vehicle:
+  host: 127.0.0.1
+  control_port: 7000
+  telemetry_port: 7001
+  video_url: ws://127.0.0.1:8443
+  session_id: 1
+  session_key: rd-dev-key-change-me
+
+input:
+  gamepad:
+    enabled: true
+    calibration_file: config/g29.json
+
+ui:
+  port: 7100
+  open_browser: true
+
+logging:
+  level: INFO
+  flight_recorder: true

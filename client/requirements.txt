@@ -1,0 +1,10 @@
+# 远程驾驶操作端客户端依赖
+# 本机 Anaconda base 已预装以下版本，可直接运行；新机器按此安装即可。
+aiohttp>=3.9            # HTTP + WebSocket（UI 网关、视频客户端）
+pygame>=2.5             # G29 读取（SDL2）
+numpy>=1.24             # 假车端视频帧生成
+PyYAML>=6.0             # 配置
+pytest>=7.0             # 测试
+
+# 可选：仅假车端 MJPEG 联调视频需要
+opencv-python>=4.8

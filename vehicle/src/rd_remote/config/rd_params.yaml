@@ -1,0 +1,66 @@
+# 远程驾驶车端参数（唯一配置入口）
+# 修改后需重启对应节点；rd_safety 与 rd_can 的限幅参数必须一致评审后再改。
+
+rd_can_node:
+  ros__parameters:
+    backend: socketcan            # socketcan | sim（sim 仅用于台架/客户端开发）
+    ifname: can0
+    tx_rate_hz: 50.0
+    cmd_timeout_ms: 300           # 超过则下发零速（不是在 can_node 里停车，是防"冻结"）
+    rx_accept_any_id: true        # 实测本车 0x010；容忍其它 ID 但要求载荷 02 02
+    rx_can_ids: [16, 2]           # 0x010, 0x002
+    estop_inverted: false       # 实测：正常=0x00，急停=0x08(bit3)；bit7=0x80 为刹车状态
+    use_brake_frame: true        # 本车固件是否支持 01 04 刹车帧待确认
+    publish_zero_on_timeout: true
+
+rd_safety_node:
+  ros__parameters:
+    max_speed_remote: 1.0         # m/s（首次上路建议 0.5）
+    max_speed_auto: 0.8
+    max_accel: 0.8                # m/s^2
+    max_decel: 1.2
+    max_decel_estop: 2.0
+    max_steer_deg: 30.0           # 机械极限约 30~32°，勿超
+    max_steer_rate_dps: 40.0
+    reverse_speed_limit: 0.4
+    low_battery_warn: 20
+    low_battery_stop: 10
+    low_battery_speed: 0.5
+
+    ctrl_timeout_ramp_ms: 200
+    ctrl_timeout_stop_ms: 500
+    video_timeout_ms: 400
+    can_timeout_ms: 300
+    arm_hold_ms: 500
+    require_video: false          # 外场必须改为 true（失明即停）
+    require_deadman: true
+    allow_arm_without_session: true
+
+rd_ctrl_gw_node:
+  ros__parameters:
+    bind_ip: "::"            # 双栈：同时接受 IPv4 / IPv6
+    control_port: 7000
+    session_id: 1
+    session_key: "rd-dev-key-change-me"   # 上线前必须改，客户端需一致
+    allowed_src: [""]                      # 例如 ["172.22.90.5"]
+    max_pps: 150
+
+rd_telemetry_node:
+  ros__parameters:
+    session_id: 1
+    session_key: "rd-dev-key-change-me"
+    telemetry_port: 7001
+    rate_hz: 20.0
+    reply_to_source_port: false
+
+rd_video_node:
+  ros__parameters:
+    device: /dev/video6   #相机参数，启动哪个相机,0是右，2是后
+    pixel_format: UYVY
+    width: 1920
+    height: 1080
+    fps: 30
+    bitrate: 3500000
+    ws_host: 0.0.0.0   # IPv4（客户端走 IPv4；"::" 会变成 IPv6-only 连不上）
+    ws_port: 8443
+    use_hw_encoder: true

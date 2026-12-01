@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Logs
+logs/
+*.log
+*.jsonl
+
+# Machine-specific configs
+client/config/g29.json
+client/config/shifter.json
+
+# WireGuard / secrets
+*.key
+*.conf
+
+# Vehicle build artifacts
+vehicle/build/
+vehicle/install/
+vehicle/log/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

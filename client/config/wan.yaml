@@ -1,0 +1,25 @@
+# WireGuard 配置（VPS 47.93.118.173，车端隧道 IP 10.66.0.2）
+# 用法：先确保 PC 的 WireGuard 隧道已激活，再 start_wan.bat
+# 控制/遥测 UDP 7001、视频 TCP 8443，协议与端口不变。
+
+vehicle:
+  host: 10.66.0.2
+  control_port: 7000
+  telemetry_port: 7001
+  video_url: ws://10.66.0.2:8443
+  session_id: 1
+  session_key: CHANGE_ME
+
+input:
+  gamepad:
+    enabled: true
+    calibration_file: config/g29.json
+
+ui:
+  bind: 127.0.0.1
+  port: 7100
+  open_browser: true
+
+logging:
+  level: INFO
+  flight_recorder: true

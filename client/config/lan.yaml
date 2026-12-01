@@ -1,0 +1,27 @@
+# 同网段直连配置（本机实测：车端 Jetson = 192.168.0.53，主机名 tegra-ubuntu.local）
+# 适用：操作端与车端在同一个 Wi-Fi/交换机下，不依赖 ZeroTier。
+# 用法：start_lan.bat  或  python -m rdhost --config config\lan.yaml
+#
+# 如果车端 IP 变了，用 `ping tegra-ubuntu.local` 或车端 `ip -4 addr` 重新确认。
+
+vehicle:
+  host: 192.168.0.53
+  control_port: 7000
+  telemetry_port: 7001
+  video_url: ws://192.168.0.53:8443
+  session_id: 1
+  session_key: CHANGE_ME
+
+input:
+  gamepad:
+    enabled: true
+    calibration_file: config/g29.json
+
+ui:
+  bind: 127.0.0.1
+  port: 7100
+  open_browser: true
+
+logging:
+  level: INFO
+  flight_recorder: true

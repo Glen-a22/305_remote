@@ -1,0 +1,12 @@
+[Unit]
+Description=Bring up can0 at 500kbps for remote driving
+After=network-pre.target
+Before=rd-can-gw.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /home/nvidia/gk/remote/tools/can_bringup.sh can0
+
+[Install]
+WantedBy=multi-user.target

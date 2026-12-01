@@ -1,0 +1,16 @@
+[Unit]
+Description=Remote Driving CAN + Control Gateway + Telemetry
+After=network-online.target rd-can-bringup.service
+Wants=rd-can-bringup.service
+
+[Service]
+Type=simple
+User=nvidia
+Environment=ROS_DOMAIN_ID=0
+Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ExecStart=/bin/bash -lc "source /opt/ros/humble/setup.bash && source /home/nvidia/gk/remote/install/setup.bash && exec ros2 run rd_remote rd_can --ros-args --params-file /home/nvidia/gk/remote/src/rd_remote/config/rd_params.yaml"
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
