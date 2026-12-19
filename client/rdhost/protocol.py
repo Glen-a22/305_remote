@@ -8,7 +8,7 @@
 
 四种类型：
     1 控制 52B = 头 + 2×16B 帧（新帧在前，旧帧在后，"双帧冗余"）
-    2 遥测 40B = 头 + 20B 记录
+    2 遥测 40B = 头 + 20B 记录（车端可再追加 2B：5 秒窗口控制丢包，旧客户端忽略）
     3 探针 28B = 头 + probe_seq u32 + t1_ms u32
     4 应答 32B = 头 + probe_seq u32 + t1_ms u32 + t2_ms u32
 
@@ -224,6 +224,8 @@ class Telemetry:
     fps: int
     cpu_pct: int
     seq: int = 0
+    # 可选扩展：车端在 20B 后追加 2B 的 5 秒窗口控制丢包；旧车端/旧客户端为 None
+    loss_win_permille: Optional[int] = None
 
     @property
     def state_name(self) -> str:
@@ -335,8 +337,12 @@ def parse_telemetry(data: bytes, key: bytes, session_id: Optional[int] = None) -
         raise ProtocolError(f"遥测载荷长度不足: {len(hdr.payload)}")
     (t_ms, speed, steer, battery, state, fault_bits, can_age,
      rtt_ms, loss, fps, cpu) = struct.unpack_from("<IhhBBHHHHBB", hdr.payload, 0)
+    loss_win = None
+    if len(hdr.payload) >= TELEMETRY_RECORD_SIZE + 2:
+        loss_win = struct.unpack_from("<H", hdr.payload, TELEMETRY_RECORD_SIZE)[0]
     return Telemetry(t_ms, speed, steer, battery, state, fault_bits, can_age,
-                     rtt_ms, loss, fps, cpu, seq=hdr.seq)
+                     rtt_ms, loss, fps, cpu, seq=hdr.seq,
+                     loss_win_permille=loss_win)
 
 
 @dataclass(slots=True)
@@ -384,10 +390,13 @@ _VECTORS = {
     ),
 }
 
-DEFAULT_KEY_TEXT = "rd-dev-key-change-me"
+# The placeholder is deliberately not a usable credential; deployments must set their own key.
+DEFAULT_KEY_TEXT = "CHANGE_ME"
+# Fixed vector key used only by the byte-exact protocol regression fixtures.
+_VECTOR_KEY_TEXT = "rd-dev-key-change-me"
 
 
-def selftest(key_text: str = DEFAULT_KEY_TEXT) -> list[tuple[str, bool, str]]:
+def selftest(key_text: str = _VECTOR_KEY_TEXT) -> list[tuple[str, bool, str]]:
     """用文档测试向量做逐字节自检，返回 [(名称, 是否通过, 说明)]。"""
     key = parse_key(key_text)
     results: list[tuple[str, bool, str]] = []

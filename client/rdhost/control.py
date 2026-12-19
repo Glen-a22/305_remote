@@ -47,6 +47,7 @@ class ControlLoop:
         self._neutral_logged = False
         self.tx_times: RingBuffer = RingBuffer(200)
         self.last_tx_at = 0.0
+        self.tx_frames = 0
         self.period_ms = 1000.0 / cfg.control.rate_hz
         # 由 app 注入视频健康度，避免 control 依赖视频模块
         self.link_video_age_ms: Optional[float] = None
@@ -294,6 +295,7 @@ class ControlLoop:
         if self.link.send_control(packet):
             self.tx_times.push(now)
             self.last_tx_at = now
+            self.tx_frames += 1
         return packet
 
     # ---- 状态输出 ----

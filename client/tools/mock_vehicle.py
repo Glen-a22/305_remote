@@ -6,7 +6,7 @@
 * IDLE --ARM_REQ+DEADMAN 持续 500ms--> ARMED --> REMOTE；
 * DEADMAN 松开 / 控制断链 500ms / DISARM_REQ → STOPPING（2 m/s² 减速）→ IDLE；
 * ESTOP_REQ / 底盘超时 → FAULT（锁存，需复位）；
-* 150pps 限流、双帧取最大 frame_seq。
+* 600pps 限流、双帧取最大 frame_seq。
 
 视频默认用 MJPEG（OpenCV 编码，浏览器 createImageBitmap 解码），仅用于联调；
 真车是 H.264/AVCC + WebCodecs，同一套 16B 帧头与 hello 握手。
@@ -449,11 +449,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--telemetry-port", type=int, default=7001,
                    help="遥测回发到客户端该端口（与客户端 telemetry_port 一致）")
     p.add_argument("--session-id", type=int, default=1)
-    p.add_argument("--session-key", default="rd-dev-key-change-me")
+    p.add_argument("--session-key", default="CHANGE_ME")
     p.add_argument("--max-speed-mmps", type=int, default=1000)
     p.add_argument("--max-reverse-mmps", type=int, default=400)
     p.add_argument("--max-steer-cdeg", type=int, default=3000)
-    p.add_argument("--max-pps", type=int, default=150)
+    p.add_argument("--max-pps", type=int, default=600)
     p.add_argument("--auto-reset-fault-after", type=float, default=0.0,
                    help="FAULT 后自动复位秒数（0=不复位，贴近真车）")
     p.add_argument("--video", action="store_true", default=False, help="启用 MJPEG 视频 WS")

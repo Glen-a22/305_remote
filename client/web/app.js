@@ -5,23 +5,29 @@
 const $ = (id) => document.getElementById(id);
 const WS_URL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
 
+const VIDEO_NAMES = ['front', 'rear', 'left', 'right'];
+const VIDEO_LABELS = { front: '前视', rear: '后视', left: '左视', right: '右视' };
+
+const LIDAR_MAGIC = 0x4C;
+const LIDAR_RINGS = [1.5, 4.0, 6.5];
+const LIDAR_RANGE_DEFAULT = 8.0;
+/* 车体几何（base_link 后轴原点）：长 1.44m、宽 0.88m、后悬 0.31m、前悬 1.13m、轴距 0.82m */
+const CAR = { length: 1.44, width: 0.88, rear: 0.31, wheelbase: 0.82 };
+
 const S = {
   ws: null,
   wsConnected: false,
   reconnectTimer: null,
   status: null,
   host: null,
-  vehicleHello: null,
+  videos: new Map(),
+  lidar: {
+    hello: null, range: LIDAR_RANGE_DEFAULT, points: 0,
+    lastAt: 0, pending: null, raf: 0,
+  },
   lastStatusAt: 0,
-  lastFrameAt: 0,
-  frames: 0,
-  frameTimes: [],
   decodedAny: false,
-  decoder: null,
-  decoderBroken: false,
-  waitingKey: true,
-  mjpeg: false,
-  mjpegPending: 0,
+  lastIdrAt: 0,
   events: [],
   focusTimer: null,
   focused: true,
@@ -29,9 +35,8 @@ const S = {
   shifterOpen: false,
   calibWasActive: false,
   padAxesCount: 0,
-  canvas: null,
-  ctx: null,
-  lastVideoState: null,
+  stageReverse: false,
+  drawerOpen: false,
 };
 
 /* ---------------- 工具 ---------------- */
@@ -75,9 +80,17 @@ function connect() {
 
   S.ws.onclose = () => {
     S.wsConnected = false;
-    S.decoder = null;
+    for (const v of S.videos.values()) {
+      try { if (v.decoder && v.decoder.state !== 'closed') v.decoder.close(); } catch (e) { /* ignore */ }
+      v.decoder = null;
+      v.decodedAny = false;
+      v.waitingKey = true;
+      paneOverlay(v.name, '操作端未连接');
+    }
     S.decodedAny = false;
-    showOverlay('操作端未连接', '正在重连 ' + WS_URL);
+    S.lidar.lastAt = 0;
+    S.lidar.pending = null;
+    setLidarOverlay('操作端未连接');
     scheduleReconnect();
   };
 
@@ -89,7 +102,10 @@ function connect() {
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       handleText(msg);
     } else {
-      onVideoFrame(ev.data);
+      if (!ev.data || ev.data.byteLength === 0) return;
+      const first = new Uint8Array(ev.data, 0, 1)[0];
+      if (first === LIDAR_MAGIC) onLidarFrame(ev.data);
+      else onVideoFrame(ev.data);
     }
   };
 }
@@ -110,7 +126,8 @@ function handleText(msg) {
       }
       break;
     case 'hello_host': S.host = msg; break;
-    case 'vehicle_hello': setupVideo(msg); break;
+    case 'video_hello': setupVideoStream(msg); break;
+    case 'lidar_hello': setupLidar(msg); break;
     case 'reply':
       if (!msg.ok) toast(msg.text || '操作失败', 'error');
       else if (msg.text) toast(msg.text, '');
@@ -156,31 +173,47 @@ function renderStatus(st) {
   $('kTarget').textContent = `${st.target.host}:${st.target.control_port}`;
   $('kSession').textContent = String(st.target.session_id);
   $('kVersion').textContent = 'v' + (st.server.version || '--');
-  $('kVideo').textContent = video.connected ? `${video.width || '?'}x${video.height || '?'} ${video.codec || ''}` : '未连接';
+  const streams = Array.isArray(video.streams) ? video.streams : [];
+  const okStreams = streams.filter((s) => s.connected).length;
+  const videoTotal = streams.length || 1;
+  $('kVideo').textContent = streams.length
+    ? `${okStreams}/${streams.length} · ` + streams.map((s) => `${VIDEO_LABELS[s.name] || s.name} `
+      + `${s.width || '?'}x${s.height || '?'}${s.connected ? '' : '（断）'}`).join(' · ')
+    : '未配置';
 
   /* 顶栏徽标 */
   const telAge = link.age_ms;
   setBadge('badgeTel', telAge === null || telAge === undefined ? '待机' : `${fmt(telAge, 0)} ms`,
     telAge === null || telAge === undefined ? 'warn' : telAge > 1000 ? 'bad' : telAge > 300 ? 'warn' : 'ok');
   const rtt = link.rtt_ms || 0;
-  setBadge('badgeRtt', `${fmt(rtt, 0)} ms`, rtt > 300 ? 'bad' : rtt > 200 ? 'warn' : rtt > 0 ? 'ok' : '');
-  const loss = v ? v.loss_permille : null;
-  const probeLoss = link.probe_loss_permille;
-  const lossSuspect = loss !== null && loss >= 900
-    && probeLoss !== undefined && probeLoss !== null && probeLoss < 50 && rtt < 150;
-  if (lossSuspect) {
-    setBadge('badgeLoss', '统计异常', 'warn');
-    $('badgeLoss').title = `车端报 ${(loss / 10).toFixed(1)}%，但探针应答正常（丢 ${(probeLoss / 10).toFixed(1)}%）；车端首包 seq 统计缺陷，以探针为准`;
-  } else {
-    setBadge('badgeLoss', loss === null ? '--' : `${(loss / 10).toFixed(1)}%`,
-      loss > 50 ? 'bad' : loss > 10 ? 'warn' : loss === null ? '' : 'ok');
-  }
-  $('kProbeLoss').textContent = (probeLoss === undefined || probeLoss === null)
-    ? '--' : `${(probeLoss / 10).toFixed(1)}%`;
+  const rttP95 = link.rtt_p95_ms !== undefined && link.rtt_p95_ms !== null ? link.rtt_p95_ms : rtt;
+  setBadge('badgeRtt', `${fmt(rttP95, 0)} ms`, rttP95 > 300 ? 'bad' : rttP95 > 200 ? 'warn' : rttP95 > 0 ? 'ok' : '');
+  $('badgeRtt').title = `均值 ${fmt(rtt, 1)} ms · p95 ${fmt(rttP95, 1)} ms`;
+  const lossCum = (link.loss_cumulative_permille !== undefined && link.loss_cumulative_permille !== null)
+    ? link.loss_cumulative_permille : (v ? v.loss_permille : null);
+  const lossWin = (link.loss_win_permille !== undefined && link.loss_win_permille !== null)
+    ? link.loss_win_permille : lossCum;
+  const probeWin = link.probe_win && link.probe_win.loss_permille !== undefined
+    ? link.probe_win.loss_permille : link.probe_loss_permille;
+  const lossForBadge = lossWin === null || lossWin === undefined ? null : lossWin;
+  setBadge('badgeLoss', lossForBadge === null ? '--' : `${(lossForBadge / 10).toFixed(1)}%`,
+    lossForBadge === null ? '' : lossForBadge > 50 ? 'bad' : lossForBadge > 10 ? 'warn' : 'ok');
+  $('badgeLoss').title = `控制包 5s 窗口 ${lossForBadge === null ? '--' : (lossForBadge / 10).toFixed(1) + '%'}`
+    + ` · 累计 ${lossCum === null || lossCum === undefined ? '--' : (lossCum / 10).toFixed(1) + '%'}`
+    + ` · 探针 5s ${probeWin === undefined || probeWin === null ? '--' : (probeWin / 10).toFixed(1) + '%'}`;
+  $('kLossWin').textContent = lossForBadge === null ? '--' : `${(lossForBadge / 10).toFixed(1)}%`;
+  $('kLossCum').textContent = lossCum === null || lossCum === undefined ? '--' : `${(lossCum / 10).toFixed(1)}%`;
+  $('kProbeWin').textContent = probeWin === undefined || probeWin === null ? '--' : `${(probeWin / 10).toFixed(1)}%`;
+  $('kProbeLoss').textContent = link.probe_loss_permille === undefined || link.probe_loss_permille === null
+    ? '--' : `${(link.probe_loss_permille / 10).toFixed(1)}%`;
+  $('kRttP95').textContent = `${fmt(rttP95, 1)} ms`;
   const vAge = video.age_ms;
-  const vOk = video.connected && vAge !== null && vAge !== undefined && vAge < 400;
-  setBadge('badgeVideo', video.connected ? (vAge === null || vAge === undefined ? '连接中' : `${fmt(vAge, 0)} ms`) : '断开',
-    vOk ? 'ok' : video.connected ? 'warn' : 'bad');
+  const vOk = okStreams === videoTotal && vAge !== null && vAge !== undefined && vAge < 800;
+  setBadge('badgeVideo', streams.length
+      ? `${okStreams}/${streams.length} ${vAge === null || vAge === undefined ? '连接中' : fmt(vAge, 0) + ' ms'}`
+      : '未配置',
+    vOk ? 'ok' : okStreams ? 'warn' : 'bad');
+  $('badgeVideo').title = `视频 5s 丢帧 ${video.gap_per_s === undefined || video.gap_per_s === null ? '--' : fmt(video.gap_per_s, 1) + '/s'}`;
   const canAge = v ? v.can_age_ms : null;
   setBadge('badgeCan', canAge === null ? '--' : `${fmt(canAge, 0)} ms`, canAge === null ? '' : canAge > 300 ? 'bad' : canAge > 150 ? 'warn' : 'ok');
 
@@ -201,6 +234,8 @@ function renderStatus(st) {
   $('kCanAge').textContent = v ? `${v.can_age_ms} ms` : '--';
   $('kCpu').textContent = v ? `${v.cpu_pct}%` : '--';
   $('kRemoteFps').textContent = v ? `${v.fps} fps` : '--';
+  $('kVideoGap').textContent = video.gap_per_s === undefined || video.gap_per_s === null
+    ? '--' : `${fmt(video.gap_per_s, 1)}/s`;
   $('kFaults').textContent = v && v.fault_texts && v.fault_texts.length ? v.fault_texts.join('、') : '无';
   $('kFaults').style.color = v && v.fault_bits ? 'var(--red)' : '';
 
@@ -276,8 +311,31 @@ function renderStatus(st) {
   /* 按钮状态 */
   updateButtons(st, local, v);
 
-  /* 视频遮罩 */
-  updateVideoOverlay(st);
+  /* 视频与画面布局 */
+  updateVideoOverlays(st);
+  setStageMode(gear);
+
+  /* 雷达俯视 */
+  const lidar = st.lidar || {};
+  if (!lidar.enabled) {
+    setLidarInfo('未配置');
+    setLidarOverlay('雷达未配置');
+  } else if (!lidar.connected) {
+    setLidarInfo('未连接');
+    setLidarOverlay('雷达未连接');
+  } else if (lidar.age_ms !== null && lidar.age_ms !== undefined && lidar.age_ms > 1500) {
+    setLidarInfo('中断 ' + fmt(lidar.age_ms, 0) + 'ms');
+    setLidarOverlay('雷达中断');
+  } else if (lidar.points) {
+    setLidarInfo(lidar.points + '点/' + fmt(lidar.fps, 0) + 'Hz');
+    setLidarOverlay(null);
+  } else if ((lidar.connected_s || 0) > 5) {
+    setLidarInfo('无点云');
+    setLidarOverlay('雷达无点云');
+  } else {
+    setLidarInfo('等待点云');
+    setLidarOverlay(null);
+  }
 
   /* 标定面板 */
   if (S.calibOpen) renderCalib(st);
@@ -362,82 +420,83 @@ function updateButtons(st, local, v) {
   }
 }
 
-/* ---------------- 视频 ---------------- */
-function showOverlay(title, sub) {
-  $('overlayTitle').textContent = title;
-  $('overlaySub').textContent = sub || '';
-  $('videoOverlay').classList.remove('hidden');
-}
-
-function hideOverlay() {
-  $('videoOverlay').classList.add('hidden');
-}
-
-function updateVideoOverlay(st) {
-  const v = st.video || {};
-  if (!S.wsConnected) { showOverlay('操作端未连接', WS_URL); return; }
-  if (!v.connected) { showOverlay('等待视频', v.url || '车端 8443 不可达'); return; }
-  if (!S.decodedAny) {
-    showOverlay(S.mjpeg ? '等待视频帧' : '等待首帧关键帧',
-      `${v.width || '?'}x${v.height || '?'} ${v.codec || ''}`);
-    return;
+/* ---------------- 视频（四路） ---------------- */
+function initVideoPanes() {
+  for (const name of VIDEO_NAMES) {
+    const canvas = $('video-' + name);
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    ctx.fillStyle = '#05070a';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    S.videos.set(name, {
+      name, canvas, ctx,
+      decoder: null, decoderCfg: null, decoderBroken: false,
+      waitingKey: true, decodedAny: false,
+      mjpeg: false, mjpegPending: 0,
+      hello: null, frames: 0, lastFrameAt: 0,
+    });
   }
-  const age = v.age_ms;
-  if (age !== null && age !== undefined && age > 400) {
-    showOverlay('视频中断', `最近一帧 ${fmt(age, 0)} ms 前 · 车端将失明停车`);
-    return;
-  }
-  hideOverlay();
 }
 
-function setupVideo(hello) {
-  S.vehicleHello = hello;
-  S.decodedAny = false;
-  S.frames = 0;
-  S.frameTimes = [];
-  S.waitingKey = true;
-  S.decoderBroken = false;
-  S.lastVideoState = null;
-  S.lastIdrAt = 0;
-  S.mjpeg = /mjpeg/i.test(hello.codec || '');
-  const canvas = $('videoCanvas');
+function paneOverlay(name, text) {
+  const el = $('ov-' + name);
+  if (!el) return;
+  if (text) {
+    el.textContent = text;
+    el.classList.remove('hidden');
+  } else {
+    el.classList.add('hidden');
+  }
+}
+
+function b64ToBytes(b64) {
+  const raw = atob(b64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function setupVideoStream(hello) {
+  const name = hello.name || VIDEO_NAMES[hello.stream] || 'front';
+  const v = S.videos.get(name);
+  if (!v) return;
+  v.hello = hello;
+  v.decodedAny = false;
+  v.frames = 0;
+  v.waitingKey = true;
+  v.decoderBroken = false;
+  v.mjpeg = /mjpeg/i.test(hello.codec || '');
   if (hello.width && hello.height) {
-    canvas.width = hello.width;
-    canvas.height = hello.height;
+    v.canvas.width = hello.width;
+    v.canvas.height = hello.height;
   }
-  if (S.mjpeg) {
-    S.decoder = null;
-    showOverlay('等待视频帧', `MJPEG ${hello.width}x${hello.height}（假车端联调）`);
+  if (v.mjpeg) {
+    v.decoder = null;
+    paneOverlay(name, `MJPEG ${hello.width}x${hello.height}`);
     return;
   }
+  try { if (v.decoder && v.decoder.state !== 'closed') v.decoder.close(); } catch (e) { /* ignore */ }
+  v.decoder = null;
+  paneOverlay(name, `初始化解码器 ${hello.codec || ''}`);
   try {
-    if (S.decoder && S.decoder.state !== 'closed') S.decoder.close();
-  } catch (e) { /* ignore */ }
-  S.decoder = null;
-  showOverlay('初始化解码器', hello.codec || '');
-  try {
-    let description;
-    if (hello.avcc) {
-      const raw = atob(hello.avcc);
-      description = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) description[i] = raw.charCodeAt(i);
-    }
+    const description = hello.avcc ? b64ToBytes(hello.avcc) : null;
     const dec = new VideoDecoder({
       output: (frame) => {
         try {
-          const ctx = S.ctx;
-          if (ctx) ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+          v.ctx.drawImage(frame, 0, 0, v.canvas.width, v.canvas.height);
+          v.decodedAny = true;
+          v.lastFrameAt = nowMs();
           S.decodedAny = true;
+          paneOverlay(name, null);
         } finally {
           frame.close();
         }
       },
       error: (e) => {
-        console.error('decode error', e);
-        S.decoderBroken = true;
-        S.waitingKey = true;
-        toast('视频解码错误：请求关键帧', 'warn');
-        send({ cmd: 'idr' });
+        console.error('decode error', name, e);
+        v.decoderBroken = true;
+        v.waitingKey = true;
+        toast(`${VIDEO_LABELS[name] || name}解码错误：请求关键帧`, 'warn');
+        send({ cmd: 'idr', stream: hello.stream });
       },
     });
     const cfg = {
@@ -446,21 +505,20 @@ function setupVideo(hello) {
       codedHeight: hello.height,
       optimizeForLatency: true,
     };
-    S.decoderCfg = cfg;
+    v.decoderCfg = cfg;
     if (description) {
       dec.configure(Object.assign({}, cfg, { description }));
     } else {
-      // 车端 hello.avcc 为空时，WebCodecs 不知道 AVCC 的 SPS/PPS。
-      // 先不 configure，等第一个 IDR，从码流里自建 AVCDecoderConfigurationRecord。
-      console.warn('hello.avcc 为空：等待 IDR 提取 SPS/PPS');
-      showOverlay('等待关键帧', '车端未下发 SPS/PPS，正在从 IDR 恢复');
+      // hello.avcc 为空时，等第一个 IDR 从码流里自建 AVCC 配置
+      console.warn('hello.avcc 为空：等待 IDR 提取 SPS/PPS', name);
+      paneOverlay(name, '等待关键帧');
     }
-    S.decoder = dec;
+    v.decoder = dec;
   } catch (e) {
     console.error(e);
-    S.decoderBroken = true;
+    v.decoderBroken = true;
     toast('浏览器不支持该视频编码：' + (hello.codec || ''), 'error');
-    showOverlay('无法解码视频', String(e));
+    paneOverlay(name, '无法解码视频');
   }
 }
 
@@ -505,59 +563,237 @@ function onVideoFrame(buf) {
   if (buf.byteLength < 16) return;
   const dv = new DataView(buf);
   if (dv.getUint8(0) !== 0x56) return;
+  const sid = dv.getUint8(3);
+  const name = VIDEO_NAMES[sid] || 'front';
+  const v = S.videos.get(name);
+  if (!v) return;
   const key = (dv.getUint8(2) & 1) === 1;
   const pts = Number(dv.getBigUint64(8, true));
-  S.lastFrameAt = nowMs();
-  S.frames++;
-  S.frameTimes.push(nowMs());
-  if (S.frameTimes.length > 120) S.frameTimes.shift();
+  v.lastFrameAt = nowMs();
+  v.frames++;
 
-  if (S.mjpeg) {
+  if (v.mjpeg) {
     const payload = new Uint8Array(buf, 16);
-    if (S.mjpegPending > 3) return;   // 解码跟不上就丢帧，避免排队
-    S.mjpegPending++;
+    if (v.mjpegPending > 3) return;   // 解码跟不上就丢帧，避免排队
+    v.mjpegPending++;
     createImageBitmap(new Blob([payload], { type: 'image/jpeg' }))
       .then((bmp) => {
-        const canvas = $('videoCanvas');
-        if (S.ctx) S.ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+        v.ctx.drawImage(bmp, 0, 0, v.canvas.width, v.canvas.height);
         bmp.close();
-        S.decodedAny = true;
+        v.decodedAny = true;
+        paneOverlay(name, null);
       })
-      .catch((e) => console.error('mjpeg decode', e))
-      .finally(() => { S.mjpegPending--; });
+      .catch((e) => console.error('mjpeg decode', name, e))
+      .finally(() => { v.mjpegPending--; });
     return;
   }
 
-  if (!S.decoder) return;
-  if (S.decoder.state === 'unconfigured') {
+  if (!v.decoder) return;
+  if (v.decoder.state === 'unconfigured') {
     // 没有 description：用关键帧自建 AVCC 配置后重新 configure
-    if (!key || !S.decoderCfg) return;
+    if (!key || !v.decoderCfg) return;
     const desc = avccFromKeyframe(new Uint8Array(buf, 16));
     if (!desc) return;
     try {
-      S.decoder.configure(Object.assign({}, S.decoderCfg, { description: desc }));
-      S.waitingKey = false;
+      v.decoder.configure(Object.assign({}, v.decoderCfg, { description: desc }));
+      v.waitingKey = false;
     } catch (e) {
-      console.error('configure from IDR failed', e);
+      console.error('configure from IDR failed', name, e);
       return;
     }
-  } else if (S.decoder.state !== 'configured') {
+  } else if (v.decoder.state !== 'configured') {
     return;
-  } else if (S.waitingKey) {
+  } else if (v.waitingKey) {
     if (!key) return;
-    S.waitingKey = false;
+    v.waitingKey = false;
   }
-  if (S.decoder.decodeQueueSize > 12 && !key) return;  // 只丢 delta，不丢关键帧
+  if (v.decoder.decodeQueueSize > 12 && !key) return;  // 只丢 delta，不丢关键帧
   try {
-    S.decoder.decode(new EncodedVideoChunk({
+    v.decoder.decode(new EncodedVideoChunk({
       type: key ? 'key' : 'delta',
       timestamp: pts,
       data: new Uint8Array(buf, 16),
     }));
   } catch (e) {
-    console.error('decode submit', e);
-    S.waitingKey = true;
+    console.error('decode submit', name, e);
+    v.waitingKey = true;
   }
+}
+
+/* ---------------- 雷达俯视 ---------------- */
+function setupLidar(hello) {
+  S.lidar.hello = hello;
+  const r = Number(hello && hello.range_m);
+  S.lidar.range = r > 0 ? r : LIDAR_RANGE_DEFAULT;
+  const el = $('lidarRange');
+  if (el) el.textContent = S.lidar.range.toFixed(1);
+  setLidarOverlay(null);
+}
+
+function setLidarInfo(text) {
+  const el = $('lidarInfo');
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
+function setLidarOverlay(text) {
+  const el = $('lidarOverlay');
+  if (!el) return;
+  if (text) {
+    if (el.textContent !== text) el.textContent = text;
+    el.classList.remove('hidden');
+  } else {
+    el.classList.add('hidden');
+  }
+}
+
+function onLidarFrame(buf) {
+  if (buf.byteLength < 8) return;
+  const dv = new DataView(buf);
+  if (dv.getUint8(0) !== LIDAR_MAGIC) return;
+  const n = dv.getUint16(4, true);
+  if (buf.byteLength < 8 + n * 6) return;
+  const pts = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = 8 + i * 6;
+    pts[i] = [dv.getInt16(o, true) / 100, dv.getInt16(o + 2, true) / 100,
+              dv.getInt16(o + 4, true) / 100];
+  }
+  S.lidar.lastAt = nowMs();
+  S.lidar.points = n;
+  S.lidar.pending = pts;
+  setLidarOverlay(null);
+  if (!S.lidar.raf) {
+    S.lidar.raf = requestAnimationFrame(() => {
+      S.lidar.raf = 0;
+      drawLidar(S.lidar.pending);
+    });
+  }
+}
+
+function drawLidar(pts) {
+  const canvas = $('lidarCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const cx = W / 2, cy = H / 2;
+  const range = S.lidar.range || LIDAR_RANGE_DEFAULT;
+  const scale = (Math.min(W, H) / 2 - 24) / range;
+  const frontAxle = CAR.wheelbase;      // base_link 下前轴中心的 x
+
+  ctx.fillStyle = '#05090d';
+  ctx.fillRect(0, 0, W, H);
+
+  /* 中心微亮（中心 = 前轴中心） */
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, range * scale);
+  glow.addColorStop(0, 'rgba(28, 48, 70, .45)');
+  glow.addColorStop(.55, 'rgba(12, 22, 34, .18)');
+  glow.addColorStop(1, 'rgba(5, 9, 13, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+
+  /* 距离圈：只保留淡灰虚线，不画 1.5/4/6.5 数字，避免遮挡点云 */
+  ctx.save();
+  ctx.strokeStyle = 'rgba(170, 185, 200, .26)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([7, 7]);
+  for (const r of LIDAR_RINGS) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * scale, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  /* 十字轴 */
+  ctx.strokeStyle = 'rgba(120, 140, 160, .16)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - range * scale);
+  ctx.lineTo(cx, cy + range * scale);
+  ctx.moveTo(cx - range * scale, cy);
+  ctx.lineTo(cx + range * scale, cy);
+  ctx.stroke();
+  ctx.restore();
+
+  /* 车身：画布中心为前轴中心；前悬 0.31m，后悬+轴距 1.13m，半宽 0.44m */
+  /* 先画车身（不加发光、低透明填充），点云最后画，避免车边 20cm 左右的点被亮边盖住。 */
+  const frontOverhang = CAR.length - CAR.rear - frontAxle;   // 0.31m
+  const halfW = CAR.width / 2;
+  const left = cx - halfW * scale;
+  const top = cy - frontOverhang * scale;
+  const w = CAR.width * scale;
+  const h = CAR.length * scale;
+  ctx.save();
+  ctx.fillStyle = 'rgba(70, 150, 230, .20)';
+  ctx.strokeStyle = 'rgba(191, 228, 255, .90)';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(left, top, w, h, 6);
+  else ctx.rect(left, top, w, h);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  /* 车头三角 */
+  ctx.fillStyle = '#e8f6ff';
+  ctx.beginPath();
+  ctx.moveTo(cx, top - 7);
+  ctx.lineTo(cx - 10, top + 13);
+  ctx.lineTo(cx + 10, top + 13);
+  ctx.closePath();
+  ctx.fill();
+
+  /* 车体中心短线 + “车”字 */
+  ctx.strokeStyle = 'rgba(225, 242, 255, .55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, top + 22);
+  ctx.lineTo(cx, top + h - 6);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(235, 246, 255, .92)';
+  ctx.font = '13px "Microsoft YaHei", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('车', cx, top + h / 2);
+
+  /* 点云最后绘制：距离从前轴中心算；红 <1.5m，黄 1.5~4m，绿 4~6.5m，蓝 >6.5m */
+  if (pts) {
+    for (const p of pts) {
+      const px = cx - p[1] * scale;
+      const py = cy - (p[0] - frontAxle) * scale;
+      if (px < 2 || px > W - 2 || py < 2 || py > H - 2) continue;
+      const d = Math.hypot(p[0] - frontAxle, p[1]);
+      ctx.fillStyle = d < 1.5 ? '#f05252' : d < 4 ? '#f5b942' : d < 6.5 ? '#4ade80' : '#60a5fa';
+      ctx.fillRect(px - 2, py - 2, 4, 4);
+    }
+  }
+}
+
+
+function updateVideoOverlays(st) {
+  const streams = (st.video && st.video.streams) || [];
+  const byName = {};
+  for (const s of streams) byName[s.name] = s;
+  for (const name of VIDEO_NAMES) {
+    const v = S.videos.get(name);
+    if (!v) continue;
+    if (!S.wsConnected) { paneOverlay(name, '操作端未连接'); continue; }
+    const s = byName[name];
+    if (!s || !s.connected) { paneOverlay(name, '等待视频'); continue; }
+    if (!v.decodedAny) { paneOverlay(name, v.hello ? '等待关键帧' : '等待视频'); continue; }
+    if (s.age_ms !== null && s.age_ms !== undefined && s.age_ms > 800) {
+      paneOverlay(name, '视频中断');
+      continue;
+    }
+    paneOverlay(name, null);
+  }
+}
+
+/* 倒车时后视进主画面、前视缩到上方 */
+function setStageMode(gear) {
+  const reverse = gear === 'reverse';
+  if (S.stageReverse === reverse) return;
+  S.stageReverse = reverse;
+  $('stage').classList.toggle('reverse', reverse);
 }
 
 /* ---------------- 标定 ---------------- */
@@ -703,6 +939,10 @@ document.addEventListener('keydown', (e) => {
       e.preventDefault();
       toggleHelp();
       return;
+    case 'Tab':
+      e.preventDefault();
+      setDrawer(!S.drawerOpen);
+      return;
     case 'F11':
       e.preventDefault();
       toggleFullscreen();
@@ -793,26 +1033,60 @@ setInterval(() => {
 
 /* ---------------- 启动 ---------------- */
 function init() {
-  S.canvas = $('videoCanvas');
-  S.ctx = S.canvas.getContext('2d', { alpha: false, desynchronized: true });
-  S.ctx.fillStyle = '#05070a';
-  S.ctx.fillRect(0, 0, S.canvas.width, S.canvas.height);
+  initVideoPanes();
+  drawLidar(null);
+  setLidarOverlay('等待雷达');
   renderEvents();
+  for (const name of VIDEO_NAMES) paneOverlay(name, '等待操作端');
   connect();
-  showOverlay('等待操作端', WS_URL);
   setInterval(() => {
     if (S.lastStatusAt && nowMs() - S.lastStatusAt > 2000) {
-      showOverlay('状态超时', '操作端无响应，正在重连');
+      for (const name of VIDEO_NAMES) paneOverlay(name, '状态超时');
+      return;
     }
-    // 车端 force-IDR 有竞态：连接后可能一直发 delta。收到帧却解不出画面时主动要关键帧。
-    if (S.wsConnected && S.vehicleHello && !S.mjpeg && !S.decodedAny && S.frames > 30) {
+    if (S.status) updateVideoOverlays(S.status);
+    if (S.wsConnected && S.lidar.lastAt && nowMs() - S.lidar.lastAt > 1500) {
+      setLidarOverlay('雷达中断');
+    }
+    // 车端 force-IDR 有竞态：连接后可能一直发 delta。收到帧却解不出画面时按路请求关键帧。
+    if (!S.wsConnected) return;
+    for (const v of S.videos.values()) {
+      if (!v.hello || v.mjpeg || v.decodedAny || v.frames <= 30) continue;
       const now = Date.now();
-      if (!S.lastIdrAt || now - S.lastIdrAt > 2000) {
-        S.lastIdrAt = now;
-        send({ cmd: 'idr' });
+      if (!v.lastIdrAt || now - v.lastIdrAt > 2000) {
+        v.lastIdrAt = now;
+        send({ cmd: 'idr', stream: v.hello.stream });
       }
     }
   }, 1000);
 }
 
+/* ---------------- 抽屉 / 自动隐藏 ---------------- */
+function setDrawer(open) {
+  S.drawerOpen = open;
+  $('drawer').classList.toggle('open', open);
+  $('drawerMask').classList.toggle('show', open);
+  if (open) wakeChrome();
+}
+
+let chromeTimer = null;
+function wakeChrome() {
+  document.body.classList.remove('chrome-hidden');
+  clearTimeout(chromeTimer);
+  chromeTimer = setTimeout(() => {
+    if (!S.drawerOpen && !S.calibOpen && !S.shifterOpen) {
+      document.body.classList.add('chrome-hidden');
+    }
+  }, 3000);
+}
+
+function initChrome() {
+  $('btnDrawer').addEventListener('click', () => setDrawer(!S.drawerOpen));
+  $('drawerClose').addEventListener('click', () => setDrawer(false));
+  $('drawerMask').addEventListener('click', () => setDrawer(false));
+  document.addEventListener('mousemove', wakeChrome);
+  wakeChrome();
+}
+
+initChrome();
 init();

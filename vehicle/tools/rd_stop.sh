@@ -3,7 +3,7 @@
 # 关键点：必须排除"当前进程及其祖先链"，否则会把调用它的 shell 一起杀掉
 # （因为调用者命令行里往往就含 rd_remote）。
 
-EXACT="rd_can rd_safety rd_ctrl_gw rd_telemetry rd_video"
+EXACT="rd_can rd_safety rd_ctrl_gw rd_telemetry rd_video rd_lidar"
 PAT="ros2 launch rd_remote|rd_cli_client|rd_flow_test"
 
 skip=""

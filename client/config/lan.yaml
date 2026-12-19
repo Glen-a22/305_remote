@@ -9,6 +9,12 @@ vehicle:
   control_port: 7000
   telemetry_port: 7001
   video_url: ws://192.168.0.53:8443
+  video_urls:
+    front: ws://192.168.0.53:8443
+    rear:  ws://192.168.0.53:8444
+    left:  ws://192.168.0.53:8445
+    right: ws://192.168.0.53:8446
+  lidar_url: ws://192.168.0.53:8447
   session_id: 1
   session_key: CHANGE_ME
 

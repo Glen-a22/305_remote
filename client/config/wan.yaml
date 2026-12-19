@@ -7,6 +7,12 @@ vehicle:
   control_port: 7000
   telemetry_port: 7001
   video_url: ws://10.66.0.2:8443
+  video_urls:
+    front: ws://10.66.0.2:8443
+    rear:  ws://10.66.0.2:8444
+    left:  ws://10.66.0.2:8445
+    right: ws://10.66.0.2:8446
+  lidar_url: ws://10.66.0.2:8447
   session_id: 1
   session_key: CHANGE_ME
 
@@ -14,6 +20,13 @@ input:
   gamepad:
     enabled: true
     calibration_file: config/g29.json
+
+control:
+  # 四路视频经 5G/WireGuard，单路偶发 400~600ms 抖动属正常，阈值放宽到 800ms
+  video_timeout_ms: 800
+  # 弱网控制冗余：同一控制帧连发 3 份，车端按 seq 去重
+  redundancy: 3
+  redundancy_gap_ms: 4
 
 ui:
   bind: 127.0.0.1

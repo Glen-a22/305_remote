@@ -30,9 +30,10 @@ class CtrlGwNode(Node):
         self.declare_parameter("bind_ip", "0.0.0.0")
         self.declare_parameter("control_port", 7000)
         self.declare_parameter("session_id", 1)
-        self.declare_parameter("session_key", "rd-dev-key-change-me")
+        self.declare_parameter("session_key", "CHANGE_ME")
         self.declare_parameter("allowed_src", [""])         # 空字符串 = 不限制
-        self.declare_parameter("max_pps", 150)
+        self.declare_parameter("max_pps", 600)
+        self.declare_parameter("max_pps_burst", 120)
 
         g = self.get_parameter
         self.bind_ip = g("bind_ip").value
@@ -40,7 +41,8 @@ class CtrlGwNode(Node):
         self.session_id = int(g("session_id").value)
         self.key = protocol.parse_key(g("session_key").value)
         self.allowed = [s for s in (g("allowed_src").value or []) if s]
-        self.max_pps = int(g("max_pps").value)
+        self.max_pps = max(1, int(g("max_pps").value))
+        self.max_pps_burst = max(1, int(g("max_pps_burst").value))
 
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                          history=HistoryPolicy.KEEP_LAST)
@@ -68,7 +70,10 @@ class CtrlGwNode(Node):
         self._last_seq = -1
         self._peer = ""
         self._last_peer_pub = 0.0
-        self._pps_window: list[float] = []
+        # 令牌桶：正常 50Hz 控制 + 10Hz 探针 + 3 份冗余约 160pps，
+        # 600pps 上限 + 120 突发足够；不再用 1 秒滑窗误杀突发。
+        self._tokens = float(self.max_pps_burst)
+        self._last_refill = time.monotonic()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="udp-ctl", daemon=True)
         self._thread.start()
@@ -79,7 +84,7 @@ class CtrlGwNode(Node):
         self.get_logger().info(
             "控制网关监听 %s:%d session=%d 白名单=%s"
             % (self.bind_ip, self.port, self.session_id, self.allowed or "不限"))
-        if self.key == b"rd-dev-key-change-me":
+        if self.key == b"CHANGE_ME":
             self.get_logger().warning("正在使用默认密钥，上线前必须修改 session_key")
 
     # ---------------- UDP 主循环 ----------------
@@ -98,13 +103,15 @@ class CtrlGwNode(Node):
 
     def _rate_ok(self) -> bool:
         now = time.monotonic()
-        self._pps_window.append(now)
-        cutoff = now - 1.0
-        while self._pps_window and self._pps_window[0] < cutoff:
-            self._pps_window.pop(0)
-        if len(self._pps_window) > self.max_pps:
+        dt = now - self._last_refill
+        if dt > 0:
+            self._tokens = min(float(self.max_pps_burst),
+                               self._tokens + dt * self.max_pps)
+            self._last_refill = now
+        if self._tokens < 1.0:
             self.stats["rate"] += 1
             return False
+        self._tokens -= 1.0
         return True
 
     def _handle(self, data: bytes, addr) -> None:
@@ -171,17 +178,20 @@ class CtrlGwNode(Node):
         if ip.lower().startswith("::ffff:"):
             ip = ip[7:]
         peer = "%s:%d" % (ip, port)
-        if peer == self._peer:
-            return
-        self._peer = peer
+        if peer != self._peer:
+            self._peer = peer
+            self.get_logger().info("操作端地址: %s" % peer)
+        else:
+            peer = self._peer
         now = time.monotonic()
+        # 即使 peer 没变也要定期重发 /rd/peer：
+        # telemetry 节点比 ctrl_gw 晚启动/重启时会错过一次性消息，导致遥测永久不发。
         if now - self._last_peer_pub < 1.0:
             return
         self._last_peer_pub = now
         out = String()
         out.data = peer
         self.pub_peer.publish(out)
-        self.get_logger().info("操作端地址: %s" % peer)
 
     def _log_stats(self) -> None:
         self.get_logger().info(

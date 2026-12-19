@@ -85,8 +85,11 @@ class VideoNode(Node):
         self.declare_parameter("fps", 30)
         self.declare_parameter("bitrate", 3500000)
         self.declare_parameter("ws_port", 8443)
-        self.declare_parameter("ws_host", "::")
+        self.declare_parameter("ws_host", "0.0.0.0")
         self.declare_parameter("use_hw_encoder", True)
+        # 输出分辨率：0 表示与采集分辨率一致；侧视可编码 1280x720 以降低 NVENC 负载
+        self.declare_parameter("out_width", 0)
+        self.declare_parameter("out_height", 0)
         self.declare_parameter("min_fps", 15.0)          # 低于此值视为"睁眼瞎"
         self.declare_parameter("fps_guard_sec", 5.0)     # 持续多久判定降级
         self.declare_parameter("fps_warmup_sec", 6.0)    # 启动预热，避免误判
@@ -96,6 +99,10 @@ class VideoNode(Node):
         self.device = g("device").value
         self.width = int(g("width").value)
         self.height = int(g("height").value)
+        out_w = int(g("out_width").value)
+        out_h = int(g("out_height").value)
+        self.out_width = out_w if out_w > 0 else self.width
+        self.out_height = out_h if out_h > 0 else self.height
         self.fps = int(g("fps").value)
         self.bitrate = int(g("bitrate").value)
         self.ws_host = g("ws_host").value
@@ -157,11 +164,21 @@ class VideoNode(Node):
             pre = ""
         if self.use_hw:
             enc = ("nvv4l2h264enc name=enc bitrate=%d control-rate=1 insert-sps-pps=1 "
-                   "idrinterval=%d maxperf-enable=1 preset-level=1" % (self.bitrate, self.fps))
-            conv = pre + "nvvidconv ! video/x-raw(memory:NVMM),format=NV12"
+                   "idrinterval=%d maxperf-enable=1 preset-level=0" % (self.bitrate, self.fps))
+            if (self.out_width, self.out_height) != (self.width, self.height):
+                out_caps = ("video/x-raw(memory:NVMM),width=%d,height=%d,format=NV12"
+                            % (self.out_width, self.out_height))
+            else:
+                out_caps = "video/x-raw(memory:NVMM),format=NV12"
+            conv = pre + "nvvidconv ! " + out_caps
         else:
             enc = "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate=%d" % (self.bitrate // 1000)
-            conv = pre + "videoconvert ! video/x-raw,format=I420"
+            if (self.out_width, self.out_height) != (self.width, self.height):
+                conv = (pre + "videoconvert ! videoscale ! "
+                        "video/x-raw,width=%d,height=%d,format=I420"
+                        % (self.out_width, self.out_height))
+            else:
+                conv = pre + "videoconvert ! video/x-raw,format=I420"
 
         desc = (
             "v4l2src device=%s io-mode=2 do-timestamp=true ! %s ! %s ! %s ! "
@@ -182,8 +199,9 @@ class VideoNode(Node):
         self.encoder = self.pipeline.get_by_name("enc")
         self.appsink.connect("new-sample", self._on_sample)
         self.pipeline.set_state(Gst.State.PLAYING)
-        self.get_logger().info("视频管线已启动 %dx%d@%d %s" % (
-            self.width, self.height, self.fps, "HW" if self.use_hw else "SW"))
+        self.get_logger().info("视频管线已启动 %dx%d@%d %s（输出 %dx%d）" % (
+            self.width, self.height, self.fps, "HW" if self.use_hw else "SW",
+            self.out_width, self.out_height))
 
     def _on_sample(self, sink) -> int:
         sample = sink.emit("pull-sample")
@@ -238,9 +256,24 @@ class VideoNode(Node):
         loop = self._loop
         if loop is None or not self._viewers:
             return
+
+        def push(q) -> None:
+            # 实时优先：队列满时丢最旧的一帧，绝不把 QueueFull 抛到事件循环里刷日志
+            try:
+                q.put_nowait(packet)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    q.put_nowait(packet)
+                except asyncio.QueueFull:
+                    pass
+
         for q in list(self._viewers):
             try:
-                loop.call_soon_threadsafe(q.put_nowait, packet)
+                loop.call_soon_threadsafe(push, q)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -297,7 +330,7 @@ class VideoNode(Node):
         asyncio.set_event_loop(self._loop)
 
         async def handler(ws):
-            q: asyncio.Queue = asyncio.Queue(maxsize=8)
+            q: asyncio.Queue = asyncio.Queue(maxsize=32)
             self._viewers.append(q)
             peer = getattr(ws, "remote_address", None)
             self.get_logger().info("客户端接入 %s" % (peer,))
@@ -305,8 +338,8 @@ class VideoNode(Node):
                 hello = {
                     "type": "hello",
                     "codec": self._codec or "avc1.42E01E",
-                    "width": self.width,
-                    "height": self.height,
+                    "width": self.out_width,
+                    "height": self.out_height,
                     "fps": self.fps,
                     "avcc": base64.b64encode(self._avcc).decode() if self._avcc else "",
                     "header": "VBIQ",

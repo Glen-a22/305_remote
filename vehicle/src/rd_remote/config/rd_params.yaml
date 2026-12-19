@@ -41,21 +41,50 @@ rd_ctrl_gw_node:
     bind_ip: "::"            # 双栈：同时接受 IPv4 / IPv6
     control_port: 7000
     session_id: 1
-    session_key: "rd-dev-key-change-me"   # 上线前必须改，客户端需一致
+    session_key: "CHANGE_ME"   # 上线前必须改，客户端需一致
     allowed_src: [""]                      # 例如 ["172.22.90.5"]
-    max_pps: 150
+    max_pps: 600          # 50Hz 控制 + 10Hz 探针 + 3 份冗余约 160pps
+    max_pps_burst: 120    # 令牌桶突发容量
 
 rd_telemetry_node:
   ros__parameters:
     session_id: 1
-    session_key: "rd-dev-key-change-me"
+    session_key: "CHANGE_ME"
     telemetry_port: 7001
     rate_hz: 20.0
     reply_to_source_port: false
 
+rd_lidar_node:
+  ros__parameters:
+    topic: /rslidar_points
+    base_frame: base_link
+    frame_id: rslidar
+    use_tf: true                  # 默认使用车端 TF 树 base_link<-rslidar；TF 不可用时回退下方外参
+    flip_y: false                 # 雷达 y 轴与车体相反时置 true
+    # TF 不可用时的回退外参，与车端标定/TF 一致：后轴中心地面投影正前方 0.42m、正上方 1.0m。
+    # base_link 原点 = 后轴中点地面投影；x 向前、y 向左、z 向上。
+    lidar_x: 0.42
+    lidar_y: 0.0
+    lidar_z: 1.0
+    range_m: 8.0                  # 水平半径（UI 面板也按 8m 绘制）
+    min_range_m: 0.2
+    z_min: -0.30                  # 离地高度下限（base_link 原点在地面）
+    z_max: 1.50                    # 离地高度上限（m）：整车约1.1m；保留车顶以上0.4m余量
+    grid_m: 0.10                  # 2D 栅格边长
+    max_points: 1500              # 单帧上限
+    exclude_car: true             # 去掉车身框内的自反射点
+    car_length: 1.44
+    car_width: 0.88
+    rear_overhang: 0.31
+    car_margin: 0.05
+    ws_host: 0.0.0.0
+    ws_port: 8447
+    status_period_s: 5.0
+
 rd_video_node:
   ros__parameters:
-    device: /dev/video6   #相机参数，启动哪个相机,0是右，2是后
+    device: /dev/video1   #相机参数，启动哪个相机,接ideo0_1_2_3 接口 0是右，1是前 2是后,3是左 ；接口域控的ideo4_5_6_7接口 4是右，5是后，6是前,7是左
+
     pixel_format: UYVY
     width: 1920
     height: 1080

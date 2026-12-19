@@ -7,6 +7,8 @@ vehicle:
   control_port: 7000        # C→V 控制+探针
   telemetry_port: 7001      # V→C 遥测（本机必须能绑定该端口）
   video_url: ws://172.22.90.99:8443
+  # 雷达俯视点云（车端 rd_lidar，WS 8447）；留空则不启用雷达面板
+  lidar_url: ws://172.22.90.99:8447
   session_id: 1
   # 上线前必须与车端同时更换。64 位十六进制串会被 hex 解码，否则按 UTF-8 取字节。
   session_key: CHANGE_ME

@@ -100,7 +100,7 @@ def main() -> int:
     ap.add_argument("--control-port", type=int, default=7000)
     ap.add_argument("--telemetry-port", type=int, default=7001)
     ap.add_argument("--session", type=int, default=1)
-    ap.add_argument("--key", default="rd-dev-key-change-me")
+    ap.add_argument("--key", default="CHANGE_ME")
     ap.add_argument("--no-reset", action="store_true")
     args = ap.parse_args()
 

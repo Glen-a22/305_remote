@@ -16,8 +16,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "control_port": 7000,
         "telemetry_port": 7001,
         "video_url": "ws://127.0.0.1:8443",
+        # 多路视频：{front, rear, left, right} -> ws URL；为空则退回单路 video_url
+        "video_urls": {},
+        # 雷达点云 WS（车端 rd_lidar 的 8447）；空字符串表示不启用雷达面板
+        "lidar_url": "ws://127.0.0.1:8447",
         "session_id": 1,
-        "session_key": "rd-dev-key-change-me",
+        "session_key": "CHANGE_ME",
     },
     "control": {
         "rate_hz": 50.0,
@@ -39,6 +43,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "require_video_for_arm": False,
         "deadman_required": True,
         "max_tx_pps": 150,
+        # 弱网控制冗余：同一控制帧连发 N 份，错开 gap_ms，车端按 seq 去重
+        "redundancy": 3,
+        "redundancy_gap_ms": 4,
     },
     "input": {
         "source": "auto",  # auto | gamepad | keyboard
@@ -98,8 +105,14 @@ class VehicleCfg:
     control_port: int = 7000
     telemetry_port: int = 7001
     video_url: str = "ws://127.0.0.1:8443"
+    video_urls: dict[str, str] = field(default_factory=dict)
+    lidar_url: str = "ws://127.0.0.1:8447"
     session_id: int = 1
-    session_key: str = "rd-dev-key-change-me"
+    session_key: str = "CHANGE_ME"
+
+
+VIDEO_ORDER = ("front", "rear", "left", "right")
+VIDEO_LABELS = {"front": "前视", "rear": "后视", "left": "左视", "right": "右视"}
 
 
 @dataclass
@@ -123,6 +136,8 @@ class ControlCfg:
     require_video_for_arm: bool = False
     deadman_required: bool = True
     max_tx_pps: int = 150
+    redundancy: int = 3
+    redundancy_gap_ms: int = 4
 
 
 @dataclass
@@ -195,6 +210,20 @@ class Config:
     def calibration_path(self) -> Path:
         return self.resolve(self.input.gamepad.calibration_file)
 
+    def video_sources(self) -> list[dict[str, object]]:
+        """返回视频源列表；未配置 video_urls 时退回单路 video_url（前视）。"""
+        configured = self.vehicle.video_urls or {}
+        if configured:
+            out: list[dict[str, object]] = []
+            for idx, name in enumerate(VIDEO_ORDER):
+                url = str(configured.get(name) or "").strip()
+                if url:
+                    out.append({"id": idx, "name": name,
+                                "label": VIDEO_LABELS.get(name, name), "url": url})
+            return out
+        return [{"id": 0, "name": "front", "label": VIDEO_LABELS["front"],
+                 "url": self.vehicle.video_url}]
+
     def check(self) -> list[str]:
         c = self.control
         problems: list[str] = []
@@ -220,8 +249,10 @@ class Config:
             problems.append("input.source 只能是 auto/gamepad/keyboard")
         if not self.vehicle.session_key:
             problems.append("vehicle.session_key 不能为空")
-        if self.vehicle.session_key == "rd-dev-key-change-me":
+        if self.vehicle.session_key == "CHANGE_ME":
             problems.append("WARN: session_key 仍是默认值，上线前必须更换（客户端与车端同步）")
+        if self.vehicle.lidar_url and not self.vehicle.lidar_url.startswith(("ws://", "wss://")):
+            problems.append("vehicle.lidar_url 必须是 ws:// 或 wss:// 地址")
         return problems
 
 

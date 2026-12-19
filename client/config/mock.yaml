@@ -7,8 +7,9 @@ vehicle:
   control_port: 7000
   telemetry_port: 7001
   video_url: ws://127.0.0.1:8443
+  lidar_url: ""            # 假车端暂不提供雷达；需要时用 tools/mock_lidar_ws.py
   session_id: 1
-  session_key: rd-dev-key-change-me
+  session_key: CHANGE_ME
 
 input:
   gamepad:

@@ -26,6 +26,7 @@ setup(
             "rd_ctrl_gw = rd_remote.ctrl_gw_node:main",
             "rd_telemetry = rd_remote.telemetry_node:main",
             "rd_video = rd_remote.video_node:main",
+            "rd_lidar = rd_remote.lidar_node:main",
         ],
     },
 )

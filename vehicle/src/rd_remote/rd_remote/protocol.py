@@ -182,6 +182,7 @@ class TelRecord:
     loss_permille: int
     fps: int
     cpu_pct: int
+    loss_win_permille: int = 0
 
 
 def pack_control(session: int, seq: int, frames: List[CmdFrame], key: bytes) -> bytes:
@@ -216,15 +217,18 @@ def pack_telemetry(session: int, seq: int, rec: TelRecord, key: bytes) -> bytes:
         rec.fault_bits, rec.can_age_ms, rec.rtt_ms, rec.loss_permille,
         rec.fps, rec.cpu_pct,
     )
+    # 可选扩展字段：5 秒窗口控制丢包（千分比）。旧客户端只读前 20B，仍然兼容。
+    body += struct.pack("<H", max(0, min(1000, int(rec.loss_win_permille))))
     return _build_header(session, seq, TYPE_TELEMETRY, body, key) + body
 
 
 def unpack_telemetry(buf: bytes, key: bytes):
     session, seq, payload = _parse_header(buf, key, TYPE_TELEMETRY)
-    if len(payload) != TELEMETRY.size:
+    if len(payload) not in (TELEMETRY.size, TELEMETRY.size + 2):
         raise ProtocolError("bad_len")
-    vals = TELEMETRY.unpack(payload)
-    return session, seq, TelRecord(*vals)
+    vals = TELEMETRY.unpack_from(payload, 0)
+    loss_win = struct.unpack_from("<H", payload, TELEMETRY.size)[0] if len(payload) >= TELEMETRY.size + 2 else 0
+    return session, seq, TelRecord(*vals, loss_win_permille=loss_win)
 
 
 def pack_probe(session: int, seq: int, probe_seq: int, t1_ms: int, key: bytes) -> bytes:

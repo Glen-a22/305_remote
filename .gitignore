@@ -27,3 +27,8 @@ vehicle/log/
 Thumbs.db
 .vscode/
 .idea/
+# Local overrides and secret material
+*.local.yaml
+.env
+.env.*
+secrets/

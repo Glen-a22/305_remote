@@ -12,6 +12,7 @@ import os
 import sys
 import time
 import webbrowser
+from collections import deque
 from pathlib import Path
 from typing import Optional
 
@@ -23,6 +24,7 @@ from .control import ControlLoop
 from .gamepad import Calibration, GamepadReader
 from .hub import ClientConn, Hub
 from .input import InputManager
+from .lidar import LidarProxy
 from .model import InputSnapshot, Phase, RingBuffer
 from .shifter import ShifterMap, ShifterWizard
 from .vehicle_link import VehicleLink
@@ -62,6 +64,7 @@ class HostApp:
         self._recorder = None
         self._last_pad_connected: Optional[bool] = None
         self._warn_codes: set[str] = set()
+        self._loss_hist: deque[tuple[float, int, int]] = deque(maxlen=400)
         self._probe_seq = 0
         self._last_link_restart = 0.0
         self._timer_period = False
@@ -85,6 +88,8 @@ class HostApp:
         self.control = ControlLoop(cfg, self.link)
         self.video = VideoProxy(cfg, self._on_vehicle_hello, self._on_video_frame,
                                 self._on_video_state)
+        self.lidar = LidarProxy(cfg, self._on_lidar_hello, self._on_lidar_frame,
+                                self._on_lidar_state)
         self.wizard = CalibrationWizard(self.reader, cfg.calibration_path) if self.reader else None
         web_dir = cfg.root / "web"
         self.hub = Hub(cfg, web_dir, self._on_ui_command)
@@ -141,19 +146,39 @@ class HostApp:
     def _on_control_event(self, level: str, text: str) -> None:
         self._log_event(level, text)
 
-    def _on_vehicle_hello(self, hello: dict) -> None:
-        self.hub.broadcast_vehicle_hello(hello)
-        self._log_event("info", f"视频已就绪 {hello.get('width')}x{hello.get('height')}@"
+    def _on_vehicle_hello(self, sid: int, hello: dict) -> None:
+        self.hub.broadcast_video_hello(sid, hello)
+        label = {0: "前视", 1: "后视", 2: "左视", 3: "右视"}.get(sid, str(sid))
+        self._log_event("info", f"{label}视频已就绪 {hello.get('width')}x{hello.get('height')}@"
                                  f"{hello.get('fps')} {hello.get('codec')}")
 
-    def _on_video_frame(self, data: bytes) -> None:
+    def _on_video_frame(self, sid: int, data: bytes) -> None:
         self.hub.broadcast_video(data)
 
-    def _on_video_state(self) -> None:
-        if self.video.connected:
-            self._log_event("info", "视频通道已连接")
+    def _on_video_state(self, sid: int) -> None:
+        stream = self.video.streams.get(sid)
+        label = {0: "前视", 1: "后视", 2: "左视", 3: "右视"}.get(sid, str(sid))
+        if stream is not None and stream.connected:
+            self._log_event("info", f"{label}视频通道已连接")
         else:
-            self._log_event("warn", f"视频通道断开: {self.video.error or '连接关闭'}")
+            self._log_event("warn", f"{label}视频通道断开: "
+                                     f"{(stream.error if stream else '') or '连接关闭'}")
+
+    def _on_lidar_hello(self, hello: dict) -> None:
+        self.hub.broadcast_lidar_hello(hello)
+        self._log_event("info", f"雷达已就绪 {hello.get('range_m')}m · "
+                                 f"{hello.get('points', 0)} 点")
+
+    def _on_lidar_frame(self, data: bytes) -> None:
+        self.hub.broadcast_lidar(data)
+
+    def _on_lidar_state(self, connected: bool) -> None:
+        if not self.lidar.enabled:
+            return
+        if connected:
+            self._log_event("info", "雷达通道已连接")
+        else:
+            self._log_event("warn", f"雷达通道断开: {self.lidar.error or '连接关闭'}")
 
     # ================= UI 指令 =================
     async def _on_ui_command(self, conn: ClientConn, cmd: dict) -> None:
@@ -209,7 +234,12 @@ class HostApp:
                 self.inputs.reset_motion()
                 self._log_event("info", f"输入源切换为 {value}")
         elif name == "idr":
-            ok = await self.video.request_idr()
+            sid = cmd.get("stream")
+            try:
+                sid = None if sid is None else int(sid)
+            except (TypeError, ValueError):
+                sid = None
+            ok = await self.video.request_idr(sid)
             msg = "已请求关键帧" if ok else "视频未连接"
         elif name == "calibrate":
             if self.wizard is None:
@@ -308,9 +338,19 @@ class HostApp:
                 add("error", "车端 FAULT：需在车端执行 /rd/reset 复位", "VEHICLE_FAULT")
         if self.cfg.video.enabled:
             if not vid.get("connected"):
-                add("warn", "视频未连接（车端 8443 不可达）", "VIDEO_DOWN")
+                lost = "、".join(vid.get("lost") or []) or "车端 8443-8446"
+                add("warn", f"视频未连接：{lost}", "VIDEO_DOWN")
             elif vid.get("age_ms") is not None and vid["age_ms"] > self.cfg.control.video_timeout_ms:
                 add("error", f"视频中断 {vid['age_ms']:.0f}ms", "VIDEO_LOST")
+        lid = self.lidar.as_dict()
+        if lid["enabled"]:
+            if not lid["connected"]:
+                add("warn", f"雷达未连接：{lid['url']}", "LIDAR_DOWN")
+            elif lid["age_ms"] is not None and lid["age_ms"] > 1500:
+                add("warn", f"雷达中断 {lid['age_ms']:.0f}ms", "LIDAR_LOST")
+            elif lid["age_ms"] is None and (lid.get("connected_s") or 0) > 5:
+                add("warn", "雷达已连接但无点云：检查雷达网口 LINK / rslidar_sdk 驱动",
+                    "LIDAR_EMPTY")
         if self.link.rtt_ms > 300:
             add("error", f"RTT {self.link.rtt_ms:.0f}ms > 300ms，立即停车", "RTT")
         elif self.link.rtt_ms > 200:
@@ -351,6 +391,39 @@ class HostApp:
             add("warn", f"UDP 发送错误 {self.link.tx_errors} 次（对端不可达？）", "TX")
         return w
 
+    def _control_loss_window(self, now: float, tel: Optional[P.Telemetry]) -> Optional[int]:
+        """用“累计丢包率 + 本端已发控制帧数”反推最近 5 秒控制丢包。
+
+        车端 loss_permille = lost/expected*1000，expected 与本端 tx_frames 同步增长；
+        因此 5 秒窗口内 lost = p1*x1 - p0*x0，窗口丢包率 = lost/(x1-x0)。
+        """
+        if tel is None:
+            return None
+        if tel.loss_win_permille is not None:
+            return int(tel.loss_win_permille)
+        x = int(self.control.tx_frames)
+        p = int(tel.loss_permille)
+        if self._loss_hist:
+            _, _p_last, x_last = self._loss_hist[-1]
+            # 只在本端发送计数回退（客户端重启）时清空；累计丢包率会随新包正常下降，不能清。
+            if x < x_last:
+                self._loss_hist.clear()
+        self._loss_hist.append((now, p, x))
+        cutoff = now - 5.0
+        while len(self._loss_hist) > 2 and self._loss_hist[0][0] < cutoff:
+            self._loss_hist.popleft()
+        if len(self._loss_hist) < 2:
+            return p
+        _, p0, x0 = self._loss_hist[0]
+        _, p1, x1 = self._loss_hist[-1]
+        dx = x1 - x0
+        if dx < 5:
+            return p
+        lost = (p1 * x1 - p0 * x0) / 1000.0
+        if lost < 0:
+            return 0
+        return int(max(0, min(1000, round(lost * 1000.0 / dx))))
+
     def build_status(self) -> dict:
         now = time.monotonic()
         age = self.link.telemetry_age_ms(now)
@@ -360,6 +433,9 @@ class HostApp:
         tel = self.link.telemetry
         pad = self.reader.snapshot() if self.reader else None
         warnings = self._warnings(age, vid)
+        link = self.link.as_dict()
+        link["loss_win_permille"] = self._control_loss_window(now, tel)
+        link["loss_cumulative_permille"] = None if tel is None else int(tel.loss_permille)
 
         # 告警集合变化时打日志，避免刷屏
         codes = {x["code"] for x in warnings if x["level"] in ("warn", "error")}
@@ -382,9 +458,11 @@ class HostApp:
                 "control_port": self.cfg.vehicle.control_port,
                 "telemetry_port": self.cfg.vehicle.telemetry_port,
                 "video_url": self.cfg.vehicle.video_url,
+                "video_urls": self.cfg.vehicle.video_urls,
+                "lidar_url": self.cfg.vehicle.lidar_url,
                 "session_id": self.cfg.vehicle.session_id,
             },
-            "link": self.link.as_dict(),
+            "link": link,
             "vehicle": None if tel is None else {
                 "state": tel.state,
                 "state_name": tel.state_name,
@@ -434,6 +512,7 @@ class HostApp:
                 },
             },
             "video": vid,
+            "lidar": self.lidar.as_dict(),
             "warnings": warnings,
         }
 
@@ -562,6 +641,7 @@ class HostApp:
         print(f"  车端控制 : {c.vehicle.host}:{c.vehicle.control_port} (UDP)")
         print(f"  车端遥测 : {c.vehicle.host}:{c.vehicle.telemetry_port} (UDP, 本机绑定)")
         print(f"  车端视频 : {c.vehicle.video_url}")
+        print(f"  车端雷达 : {c.vehicle.lidar_url or '未启用'}")
         print(f"  本地 UI  : http://{c.ui.bind}:{c.ui.port}/")
         print(f"  配置文件 : {c.path}")
         print(f"  会话号   : {c.vehicle.session_id}   密钥: {'*' * 8}{c.vehicle.session_key[-4:]}")
@@ -606,6 +686,7 @@ class HostApp:
             raise SystemExit(2)
 
         self.video.start()
+        self.lidar.start()
         await self.hub.start()
         self.hub.latest_host_hello = {
             "type": "hello_host",
@@ -614,7 +695,9 @@ class HostApp:
             "target": {"host": self.cfg.vehicle.host,
                        "control_port": self.cfg.vehicle.control_port,
                        "telemetry_port": self.cfg.vehicle.telemetry_port,
-                       "video_url": self.cfg.vehicle.video_url},
+                       "video_url": self.cfg.vehicle.video_url,
+                       "video_urls": self.cfg.vehicle.video_urls,
+                       "lidar_url": self.cfg.vehicle.lidar_url},
         }
         self._log_event("info", f"操作端已启动 {__version__}，目标 {self.cfg.vehicle.host}")
 
@@ -656,6 +739,7 @@ class HostApp:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
         await self.video.stop()
+        await self.lidar.stop()
         await self.hub.stop()
         self.link.close()
         if self.reader:
@@ -678,6 +762,11 @@ def _apply_cli_overrides(cfg: Config, args: argparse.Namespace) -> None:
         cfg.vehicle.telemetry_port = args.port + 1
     if args.video:
         cfg.vehicle.video_url = args.video
+        cfg.vehicle.video_urls = {}
+    if args.lidar:
+        cfg.vehicle.lidar_url = args.lidar
+    if args.no_lidar:
+        cfg.vehicle.lidar_url = ""
     if args.key:
         cfg.vehicle.session_key = args.key
     if args.session:
@@ -704,6 +793,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", help="车端地址（覆盖配置）")
     p.add_argument("--port", type=int, help="车端控制端口（遥测=port+1）")
     p.add_argument("--video", help="车端视频 WS 地址，如 ws://172.22.90.99:8443")
+    p.add_argument("--lidar", help="车端雷达 WS 地址，如 ws://10.66.0.2:8447")
+    p.add_argument("--no-lidar", action="store_true", help="不连雷达")
     p.add_argument("--key", help="会话密钥")
     p.add_argument("--session", type=int, help="会话号")
     p.add_argument("--ui-port", type=int, help="本地 UI 端口")

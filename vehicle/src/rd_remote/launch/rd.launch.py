@@ -6,10 +6,12 @@
   3. rd_ctrl_gw   —— 打开 UDP 7000
   4. rd_telemetry —— 打开 UDP 7001
   5. rd_video     —— 相机 + 编码 + WS 8443
+  6. rd_lidar     —— 雷达点云俯视化 + WS 8447
 
 用法：
   ros2 launch rd_remote rd.launch.py
   ros2 launch rd_remote rd.launch.py video:=false          # 只调控制链路
+  ros2 launch rd_remote rd.launch.py lidar:=false          # 不启雷达可视化
   ros2 launch rd_remote rd.launch.py backend:=sim          # 无底盘台架
 """
 
@@ -27,6 +29,7 @@ def generate_launch_description() -> LaunchDescription:
     backend = LaunchConfiguration("backend")
     ifname = LaunchConfiguration("ifname")
     start_video = LaunchConfiguration("video")
+    start_lidar = LaunchConfiguration("lidar")
 
     can = Node(
         package="rd_remote", executable="rd_can", name="rd_can_node",
@@ -50,16 +53,24 @@ def generate_launch_description() -> LaunchDescription:
         output="screen", parameters=[params],
         condition=IfCondition(start_video),
     )
+    lidar = Node(
+        package="rd_remote", executable="rd_lidar", name="rd_lidar_node",
+        output="screen", parameters=[params],
+        condition=IfCondition(start_lidar),
+    )
 
     return LaunchDescription([
         DeclareLaunchArgument("backend", default_value="socketcan",
                               description="socketcan | sim"),
         DeclareLaunchArgument("video", default_value="true",
                               description="是否启动视频节点"),
+        DeclareLaunchArgument("lidar", default_value="true",
+                              description="是否启动雷达俯视节点"),
         DeclareLaunchArgument("ifname", default_value="can0",
                               description="CAN 接口名（台架可用 vcan0）"),
         can,
         TimerAction(period=0.6, actions=[safety]),
         TimerAction(period=1.2, actions=[gw, tel]),
         TimerAction(period=1.8, actions=[video]),
+        TimerAction(period=2.4, actions=[lidar]),
     ])

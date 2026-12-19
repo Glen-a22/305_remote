@@ -11,6 +11,10 @@
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>rd_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2_ros</depend>
+  <exec_depend>python3-numpy</exec_depend>
 
   <export>
     <build_type>ament_python</build_type>

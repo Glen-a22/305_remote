@@ -167,7 +167,7 @@ def check_key() -> None:
     except OSError:
         add("会话密钥", WARN, "读不到 rd_params.yaml")
         return
-    if "rd-dev-key-change-me" in text:
+    if "CHANGE_ME" in text:
         add("会话密钥", WARN, "仍为默认值，上线前必须修改")
     else:
         add("会话密钥", OK, "已自定义")

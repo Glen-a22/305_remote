@@ -140,7 +140,7 @@ def main() -> int:
     ap.add_argument("--control-port", type=int, default=7000)
     ap.add_argument("--telemetry-port", type=int, default=7001)
     ap.add_argument("--session", type=int, default=1)
-    ap.add_argument("--key", default="rd-dev-key-change-me")
+    ap.add_argument("--key", default="CHANGE_ME")
     ap.add_argument("--arm", action="store_true", help="显式接管（默认只收遥测）")
     ap.add_argument("--speed", type=float, default=0.0, help="目标速度 m/s")
     ap.add_argument("--steer", type=float, default=0.0, help="目标转角 deg，左正右负")

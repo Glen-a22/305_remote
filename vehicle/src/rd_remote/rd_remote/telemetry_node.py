@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import socket
 import time
+from collections import deque
 
 import rclpy
 from rclpy.node import Node
@@ -25,7 +26,7 @@ class TelemetryNode(Node):
         super().__init__("rd_telemetry_node")
 
         self.declare_parameter("session_id", 1)
-        self.declare_parameter("session_key", "rd-dev-key-change-me")
+        self.declare_parameter("session_key", "CHANGE_ME")
         self.declare_parameter("telemetry_port", 7001)
         self.declare_parameter("rate_hz", 20.0)
         self.declare_parameter("reply_to_source_port", False)
@@ -59,6 +60,9 @@ class TelemetryNode(Node):
         self._last_cmd_seq = -1
         self._expected = 0
         self._received = 0
+        self._win_events: deque[tuple[float, int]] = deque()
+        self._last_cmd_at = 0.0
+        self.loss_win_permille = 0
         self._cpu_prev = self._cpu_snapshot()
 
         self.create_timer(1.0 / max(1.0, self.rate), self._send)
@@ -83,15 +87,21 @@ class TelemetryNode(Node):
             self.get_logger().warning("非法 peer 字符串: %s" % msg.data)
 
     def _on_cmd(self, msg: RemoteCmd) -> None:
+        now = time.monotonic()
         seq = int(msg.seq)
         delta = seq - self._last_cmd_seq
         if self._last_cmd_seq < 0 or delta <= 0 or delta > 5000:
             # 新会话/客户端重启/异常跳变：重建基线，否则丢包率会永久卡在 999‰
             self._expected = 1
             self._received = 1
+            self._win_events.clear()
+            win_delta = 1
         else:
             self._expected += delta
             self._received += 1
+            win_delta = delta
+        self._win_events.append((now, max(1, win_delta)))
+        self._last_cmd_at = now
         self._last_cmd_seq = seq
         if self._expected > 0:
             lost = max(0, self._expected - self._received)
@@ -124,6 +134,20 @@ class TelemetryNode(Node):
         vs = self.vs
         vid = self.vid
 
+        now = time.monotonic()
+        cutoff = now - 5.0
+        while self._win_events and self._win_events[0][0] < cutoff:
+            self._win_events.popleft()
+        expected_win = sum(d for _, d in self._win_events)
+        received_win = len(self._win_events)
+        if expected_win > 0:
+            self.loss_win_permille = int(max(
+                0, min(1000, (expected_win - received_win) * 1000.0 / expected_win)))
+        elif self._last_cmd_at and now - self._last_cmd_at > 1.0:
+            self.loss_win_permille = 1000
+        else:
+            self.loss_win_permille = 0
+
         speed_mmps = int((vs.speed_mps if vs else 0.0) * 1000.0)
         steer_cdeg = int((vs.steer_rad if vs else 0.0) * 18000.0 / 3.141592653589793)
         rec = protocol.TelRecord(
@@ -138,6 +162,7 @@ class TelemetryNode(Node):
             loss_permille=int(self.loss_permille),
             fps=int(vid.fps) if vid else 0,
             cpu_pct=self._cpu_pct(),
+            loss_win_permille=int(self.loss_win_permille),
         )
         self.seq = (self.seq + 1) & 0xFFFFFFFF
         try:

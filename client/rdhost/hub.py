@@ -77,7 +77,8 @@ class Hub:
         self.clients: set[ClientConn] = set()
         self.latest_status: dict = {}
         self.latest_host_hello: dict = {}
-        self.latest_vehicle_hello: Optional[dict] = None
+        self.latest_video_hellos: dict[int, dict] = {}
+        self.latest_lidar_hello: dict = {}
         self.latest_events: list[dict] = []
         self.app = self._build_app()
         self.runner: Optional[web.AppRunner] = None
@@ -115,7 +116,8 @@ class Hub:
         return web.json_response({
             "ok": True,
             "clients": len(self.clients),
-            "vehicle_hello": self.latest_vehicle_hello is not None,
+            "video_streams": len(self.latest_video_hellos),
+            "lidar": bool(self.latest_lidar_hello),
         })
 
     async def _ws_handler(self, request: web.Request) -> web.WebSocketResponse:
@@ -129,8 +131,10 @@ class Hub:
             conn.send_json(self.latest_host_hello)
         if self.latest_status:
             conn.send_json(self.latest_status)
-        if self.latest_vehicle_hello:
-            conn.send_json({**self.latest_vehicle_hello, "type": "vehicle_hello"})
+        for sid, hello in self.latest_video_hellos.items():
+            conn.send_json(self._video_hello_msg(sid, hello))
+        if self.latest_lidar_hello:
+            conn.send_json(self.latest_lidar_hello)
         if self.latest_events:
             conn.send_json({"type": "events", "items": self.latest_events[-20:]})
         try:
@@ -185,9 +189,21 @@ class Hub:
     def broadcast_video(self, data: bytes) -> None:
         self._broadcast("bytes", data)
 
-    def broadcast_vehicle_hello(self, hello: dict) -> None:
-        self.latest_vehicle_hello = hello
-        msg = {**hello, "type": "vehicle_hello"}  # 必须放在后面覆盖车端的 "type":"hello"
+    def broadcast_lidar_hello(self, hello: dict) -> None:
+        self.latest_lidar_hello = hello
+        self._broadcast("text", json.dumps(hello, ensure_ascii=False, separators=(",", ":")))
+
+    def broadcast_lidar(self, data: bytes) -> None:
+        self._broadcast("bytes", data)
+
+    def _video_hello_msg(self, sid: int, hello: dict) -> dict:
+        # 车端 hello 自带 "type":"hello"；这里必须覆盖成 video_hello 并带路号
+        return {**hello, "type": "video_hello", "stream": sid,
+                "name": hello.get("name") or {0: "front", 1: "rear", 2: "left", 3: "right"}.get(sid, str(sid))}
+
+    def broadcast_video_hello(self, sid: int, hello: dict) -> None:
+        self.latest_video_hellos[sid] = hello
+        msg = self._video_hello_msg(sid, hello)
         self._broadcast("text", json.dumps(msg, ensure_ascii=False, separators=(",", ":")))
 
     # ---- 生命周期 ----
